@@ -205,8 +205,10 @@ test('compiler X-ray exposes Python [^a] literal translation and picomatch *.* f
   assert.match(starDot.picomatchPosixRegex, /\(\?=\.\)/)
 
   if (report.coreCrossRuntime.pythonStatus === 'available') {
-    assert.equal(bang.pythonFnmatchRegex, '(?s:[^a])\\Z')
-    assert.equal(caret.pythonFnmatchRegex, '(?s:[\\^a])\\Z')
+    assert.ok(bang.pythonFnmatchRegex !== null)
+    assert.ok(caret.pythonFnmatchRegex !== null)
+    assert.match(bang.pythonFnmatchRegex, /^\(\?s:\[\^a\]\)\\[Zz]$/)
+    assert.match(caret.pythonFnmatchRegex, /^\(\?s:\[\\\^a\]\)\\[Zz]$/)
   }
 })
 
