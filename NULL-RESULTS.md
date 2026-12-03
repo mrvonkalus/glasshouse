@@ -51,3 +51,49 @@ grounds to reopen a three-year-old maintainer decision. **Not reported.**
 ## Status
 
 No new defect found. Nothing to submit from this sweep.
+
+---
+
+# Phase 2 open hunt — `.gitignore` null result log
+
+**Date:** 2026-12-03
+**Target:** `ignore@7.0.17` (`{ ignorecase: false }`) vs `git version 2.56.1`
+(`git check-ignore --no-index --stdin -z`, `core.ignorecase = false`)
+**Harness:** `harnesses/gitignore-differential.ts` (`seed = 1111`, `33,282`
+deterministic checks across 6 categories; preceded by >118,000 exploratory
+scouting checks across the same feature matrix)
+
+## Categories checked
+
+1. Bracket expressions on files (`ignores()`): `7,200` checks (ranges, reversed
+   ranges `[c-a]`, POSIX classes, malformed `[:`, escapes, `/` inside ranges)
+2. Multi-wildcard `pinWildcards` patterns on files (`ignores()`): `7,200` checks
+3. Escapes, trailing whitespace, comments, negation prefixes, and `*`/`**`/`***`
+   runs on files (`ignores()`): `7,200` checks
+4. Multi-rule negation and parent-directory re-inclusion on files (`ignores()`):
+   `7,200` checks
+5. Globstar and trailing-slash rules on files (`ignores()`): `3,888` checks
+6. Globstar and trailing-slash rules on existing on-disk directories
+   (`checkIgnore()`): `594` checks
+7. Basename-shortcut internal invariance (adding unreachable basename or
+   inner-slash rules across `100` multi-rule sets × `20` files): `0` flips
+
+## Results — 0 real bugs after alignment
+
+- **File-path disagreements (`ignores()`):** `0 / 32,688`
+- **Existing-directory disagreements (`checkIgnore()`):** `0 / 594`
+- **Basename-shortcut flips:** `0`
+- **Documented `ignores()` vs `checkIgnore()` trailing-slash directory deltas:**
+  `59` (explicitly documented in `ignore` for `git status` vs `git check-ignore`
+  semantics)
+
+Two early scouting false-positive waves (default `ignorecase: true` on Linux and
+leading-`:` git pathspec magic in `git check-ignore`) were traced to harness
+alignment bugs and fixed; both are recorded in `FINDINGS-LOG.md`.
+
+## Status
+
+`ignore@7.0.17` survived the entire aligned differential suite cleanly. Retained
+explicitly as a verified null result (not a universal proof of `gitignore(5)`
+equivalence).
+

@@ -16,7 +16,7 @@
   "include": [
     "demo/**/*.ts",
     "harnesses/glob-brackets.js",
-    "harnesses/glob-middleware-drift.ts",
+    "harnesses/**/*.ts",
     "lib/rand.js",
     "lib/**/*.ts",
     "test/**/*.ts"

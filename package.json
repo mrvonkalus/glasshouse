@@ -7,6 +7,10 @@
     "build:middleware": "npm run build --silent",
     "demo": "npm run build --silent && node .build/demo/glob-route-drift.js",
     "demo:svg": "npm run build --silent && node .build/demo/render-demo-svg.js",
+    "gitignore:diff": "npm run build --silent && node .build/harnesses/gitignore-differential.js",
+    "gitignore:diff:json": "npm run build --silent && node .build/harnesses/gitignore-differential.js --json",
+    "glob:cross-runtime": "npm run build --silent && node .build/harnesses/glob-cross-runtime.js",
+    "glob:cross-runtime:json": "npm run build --silent && node .build/harnesses/glob-cross-runtime.js --json",
     "glob:middleware": "npm run build --silent && node .build/harnesses/glob-middleware-drift.js",
     "glob:middleware:json": "npm run build --silent && node .build/harnesses/glob-middleware-drift.js --json",
     "test": "npm run build --silent && node --test .build/test/*.test.js",
@@ -26,6 +30,7 @@
   "dependencies": {
     "diff": "^9.0.0",
     "fast-json-patch": "^3.1.1",
+    "ignore": "^7.0.17",
     "minimatch": "^10.2.6",
     "picomatch": "^4.0.5",
     "semver": "^7.8.5"
