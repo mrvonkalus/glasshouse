@@ -65,3 +65,49 @@ code in the ecosystem. Novelty requires looking where fewer people look, not
 where the impact is highest.
 
 **Nothing submitted upstream. Nothing posted. No PR opened.**
+
+---
+
+# Bug hunt session log — 2026-12-03 (Stage 4: cross-runtime glob & `.gitignore`)
+
+Method: same Glasshouse discipline applied to thinner surfaces—Node.js built-in
+`path.posix.matchesGlob` and `fs.globSync`, Python 3.12 `fnmatch` / `pathlib`,
+and `ignore@7.0.17` vs real `git check-ignore` (`git 2.56.1`) under an explicit
+normalization contract (`docs/CROSS-RUNTIME-GLOB-CONTRACT.md`).
+
+## Scoreboard (Session 2)
+
+| # | Target | Finding | Real? | Novel? |
+|---|---|---|---|---|
+| 6 | `ignore` 7.0.17 vs `git` 2.56.1 | none — survived 33,282 deterministic checks in `harnesses/gitignore-differential.ts` (and >118k exploratory checks) with `{ ignorecase: false }` | — | — |
+| 7 | `node:fs` (`fs.globSync` / `fsPromises.glob`, Node 22.23.5 + verified in `nodejs/node` `main` `src/glob/glob_walker.cc`) | Literal segment + trailing `/**` (`f/**`, `[f]/**`, `d/f/**`, `*/f/**`) returns regular files (`isFile() === true, isDirectory() === false`), contradicting `f*/**`, `?(f)/**`, `**/f/**`, `f/`, `f/**/`, `path.posix.matchesGlob`, `bash -O globstar`, and Python `Path.glob` | **Yes** | **Candidate (unfiled)** — no prior `nodejs/node` issue or PR found as of 2026-12-03; local draft in `docs/UPSTREAM-NODE-GLOBSTAR-DRAFT.md` |
+| 8 | `node:fs` (`fs.globSync`, default `followSymlinks: false`) | Trailing `/` patterns (`sym_f/`, `broken/`, `./**/`) match symlinks to regular files and dangling symlinks as directories while wildcard forms (`sym_f*/`, `broken*/`) return `[]` | **Yes** | **Adjacent** — related to closed `NOT_PLANNED` [nodejs/node#67575](https://github.com/nodejs/node/issues/67575) |
+| 9 | `node:path` (`path.posix.matchesGlob`, Node 22.23.5) | POSIX classes adjacent to `-`, `,`, `#`, or space (`[[:alpha:]]-`) throw `SyntaxError: Invalid escape` under `/u` | **Yes** | **No** — [nodejs/node#67322](https://github.com/nodejs/node/issues/67322) (closed/fixed on newer Node; still reproduces on LTS `v22.23.5`) |
+| 10 | `picomatch` 4.0.5 (`{ posix: true }`) | `*.*` returns `false` on trailing-dot names (`a.`) due to fastpath lookahead `(?=.)`, while `{ fastpaths: false }`, Node, `minimatch`, and Python return `true` | **Yes** | **No** — [picomatch#207](https://github.com/micromatch/picomatch/issues/207) (open) |
+| 11 | Node (`path.posix.matchesGlob` / `minimatch` / `picomatch`) vs Python 3.12 (`fnmatch` / `PurePosixPath.match`) | `[^a]` negates in Node/JS matchers while Python compiles `[^a]` to `(?s:[\^a])\Z` (literal `^` or `a`, mirror image of picomatch `[!a]`); Python also matches dotfiles by default | Documented cross-runtime drift | Expected by spec; shared `[!a]` non-dot core reaches `1,315/1,315` convergence |
+
+## Own errors caught and discarded (Session 2)
+
+- **Case-sensitivity mismatch against `git` on Linux.** `ignore` defaults to
+  `{ ignorecase: true }` while Linux `git` uses `core.ignorecase = false`,
+  producing false positives on uppercase `A` vs `[a-]`. Fixed by explicitly
+  aligning both to case-sensitive mode.
+- **~125 false `ignore` vs `git` disagreements from leading-`:` filenames.**
+  Candidate filenames `:`, `:]`, and `:]a` triggered git pathspec magic in
+  `git check-ignore` (which rejects `--literal-pathspecs`), making valid bracket
+  rules like `[a-[:alpha:]]` and `[[:alpha:a]` look broken. Testing non-leading
+  colons (`x:`, `x:]`) dropped all file-path disagreements to `0`.
+- **Suspected POSIX backslash bug in `path.posix.matchesGlob`.** Observed
+  `path.posix.matchesGlob('a/b', 'a\\b') === true` and
+  `path.posix.matchesGlob('a\\b', 'a\\b') === false` and nearly classified it as
+  a defect before checking `nodejs/node` `doc/api/fs.md` (*Glob patterns -> Path
+  separators*), which explicitly documents `\` as a path separator on every
+  platform (`windowsPathsNoEscape: true`). Reclassified as documented dialect.
+- **False `./**` violation in early `fs.globSync` oracle.** Comparing
+  `fs.globSync('./**')` outputs directly against `path.posix.matchesGlob(entry, './**')`
+  flagged legitimate child files (`f`, `d/f`) because returned entries omit
+  leading `./`. Fixed by checking `entry`, `./${entry}`, and
+  `path.posix.normalize(pattern)`.
+
+**Nothing submitted upstream. Nothing posted. No PR opened on external repositories.**
+

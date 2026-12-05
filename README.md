@@ -26,6 +26,8 @@ For the complete harness suite and detailed Markdown or compact JSON report:
 npm run verify
 npm run --silent glob:middleware
 npm run --silent glob:middleware:json
+npm run --silent glob:cross-runtime
+npm run --silent gitignore:diff
 ```
 
 Every generator uses a seeded xorshift32. Results reproduce exactly instead of
@@ -33,23 +35,34 @@ depending on a lucky fuzzing run.
 
 ## Evidence status
 
-**None of the findings are claimed as novel.** Tracker searches happened after
-the independent finds. The repository currently contains one open correctness
-defect, one matcher defect fixed on upstream `master` (unreleased on npm
-through `picomatch@4.0.7`; reproduced here on pinned `4.0.5`), one adjudicated
-semver behavior, and two clean harnesses:
+Tracker searches happened after every independent find. Across the original
+2026-08-03 npm harnesses, **none of the findings are novel** (one open
+correctness defect, one matcher defect fixed on upstream `master` and unreleased
+on npm through `picomatch@4.0.7`, one adjudicated expected behavior, and two
+clean harnesses). The 2026-12-03 Stage 4 expansion onto thinner cross-runtime
+surfaces (`node:path.matchesGlob`, `node:fs.globSync`, Python 3 `fnmatch` /
+`pathlib`, and `ignore@7.0.17` vs `git check-ignore`) independently rediscovered
+two known upstream defects, documented cross-runtime `[^a]` drift, preserved one
+high-volume `.gitignore` null result, and surfaced **one unfiled candidate novel
+correctness defect** in Node.js `fs.globSync` / `fsPromises.glob`:
 
 | Observation | Status | Upstream |
 |---|---|---|
 | `semver.subset()` returns `true` for provably disjoint ranges | Open correctness defect | [node-semver PR #889](https://github.com/npm/node-semver/pull/889) |
 | Picomatch default and POSIX bracket negation diverge | Fixed on upstream `master`; unreleased on npm (`4.0.5`–`4.0.7`) | [picomatch PR #196](https://github.com/micromatch/picomatch/pull/196) (merged), [#187](https://github.com/micromatch/picomatch/issues/187) (closed), [#180](https://github.com/micromatch/picomatch/pull/180), [#188](https://github.com/micromatch/picomatch/pull/188) (closed unmerged) |
 | `semver` `ltr` and `gtr` both return `true` for an excluded prerelease | Expected behavior | [node-semver #328](https://github.com/npm/node-semver/issues/328) |
+| Node `fs.globSync` / `fsPromises.glob` literal + trailing `/**` (`f/**`) returns regular files (`isFile() === true`) | Candidate novel correctness defect (unfiled; Node `22.23.5` + verified in `nodejs/node` `main` `src/glob/glob_walker.cc`) | Local draft in [UPSTREAM-NODE-GLOBSTAR-DRAFT.md](./docs/UPSTREAM-NODE-GLOBSTAR-DRAFT.md) — not submitted upstream |
+| `picomatch` `*.*` fastpath rejects trailing-dot names (`a.`) | Open correctness defect (known) | [picomatch #207](https://github.com/micromatch/picomatch/issues/207) |
+| Node `path.posix.matchesGlob` POSIX class next to `-`, `,`, `#`, or space throws `SyntaxError` | Fixed upstream; reproduces on Node `22.23.5` | [nodejs/node #67322](https://github.com/nodejs/node/issues/67322) (closed) |
+| Node vs Python 3 `fnmatch` / `pathlib` diverge on `[^a]` and dotfiles | Documented cross-runtime drift (`1,315/1,315` convergence on shared `[!a]` non-dot core) | Contract in [CROSS-RUNTIME-GLOB-CONTRACT.md](./docs/CROSS-RUNTIME-GLOB-CONTRACT.md) |
 | Semver range invariants | Clean | No new finding |
 | jsdiff round-trip invariants | Clean across 80,000 generated cases | No finding |
+| `ignore@7.0.17` vs `git check-ignore` (`{ ignorecase: false }`) | Clean across 33,282 aligned checks | No finding |
 
-The signal is not a novelty claim. It is that small deterministic harnesses
-independently reached known defects, distinguished documented differences from
-defects, retained their own testing mistakes, and produced replayable witnesses.
+The signal is not hype or a vulnerability claim. It is that small deterministic
+harnesses independently reach real defects, distinguish documented dialect
+differences from bugs, retain their own testing mistakes and null results, and
+reduce surviving witnesses to evidence a maintainer can replay.
 
 ---
 
@@ -72,6 +85,8 @@ non-bracket glob disagreements below are retained for exactly that reason.
 | `harnesses/semver-subset.js` | property | 8 unsound `subset()` results, each with a witness version |
 | `harnesses/glob-brackets.js` | differential | 360 disagreements, 294 of them bracket negation |
 | `harnesses/glob-middleware-drift.ts` | downstream differential projection | 190 Type I and 104 Type II route-matching drifts; `{ posix: true }` resolves all 294 |
+| `harnesses/glob-cross-runtime.ts` | cross-runtime differential + fs soundness | 6,921 core pairs (`1,315/1,315` normalized convergence, `picomatch#207`, Python `[^a]` X-ray); 13 `fs.globSync` regular-file `/**` witnesses all shrunk to `f/**` on `f` (Node >= 22) |
+| `harnesses/gitignore-differential.ts` | oracle differential (`git check-ignore`) | **clean** — 0 disagreements across 33,282 aligned checks |
 | `harnesses/semver-invariants.js` | property | **clean** — 0 new findings |
 | `harnesses/jsdiff-roundtrip.js` | property | **clean** — 0 findings in 80,000 cases |
 
@@ -189,17 +204,51 @@ zero-framework regression suite uses only `node:test` and `node:assert`:
 npm run test:middleware
 ```
 
+### Cross-runtime glob & `.gitignore` expansion (Stage 4)
+
+`harnesses/glob-cross-runtime.ts` and `harnesses/gitignore-differential.ts`
+extend Glasshouse onto thinner cross-runtime surfaces under the explicit
+normalization contract in
+[docs/CROSS-RUNTIME-GLOB-CONTRACT.md](./docs/CROSS-RUNTIME-GLOB-CONTRACT.md):
+
+- **Node vs Python core string globs (`6,921` unique pairs, seed `505`):**
+  Every disagreement partitions cleanly (`0` unclassified). Python `fnmatch` /
+  `PurePosixPath.match` compiles `[^a]` as literal `(?s:[\^a])\Z` (the mirror
+  image of picomatch's `[!a]` behavior) and matches dotfiles by default; on the
+  shared non-dotfile `[!a]` fragment, Node `path.posix.matchesGlob`, `minimatch`,
+  `picomatch({ posix: true })`, and Python reach `1,315/1,315` agreement. The
+  same corpus independently isolates `picomatch('*.*', { posix: true })('a.') === false`
+  due to the `(?=.)` lookahead in picomatch fastpaths ([picomatch #207](https://github.com/micromatch/picomatch/issues/207)),
+  and probes Node's POSIX-class `/u` `SyntaxError` ([nodejs/node #67322](https://github.com/nodejs/node/issues/67322)).
+- **Node `fs.globSync` file-type soundness (`1,810` patterns, seed `808`, Node >= 22):**
+  Isolates `13` regular-file trailing-`/**` witnesses and reduces all `13/13` to
+  the canonical witness `fs.globSync('f/**') === ['f']` where `f` is a regular
+  file (`isFile() === true, isDirectory() === false`), contradicting
+  `fs.globSync('f*/**')`, `fs.globSync('?(f)/**')`, `fs.globSync('f/')`,
+  `fs.globSync('f/**/')`, `path.posix.matchesGlob('f', 'f/**')`, `bash -O globstar`,
+  and Python `pathlib.Path.glob('f/**')`. Verified in both Node `v22.x`
+  (`lib/internal/fs/glob.js`) and `nodejs/node` `main` (`src/glob/glob_walker.cc`);
+  an unfiled local draft sits in
+  [docs/UPSTREAM-NODE-GLOBSTAR-DRAFT.md](./docs/UPSTREAM-NODE-GLOBSTAR-DRAFT.md).
+  On Node `20.x` (where `fs.globSync` does not exist), the harness emits explicit
+  `unavailable` provenance.
+- **`.gitignore` oracle differential (`33,282` checks, seed `1111`):**
+  Compares `ignore@7.0.17` (`{ ignorecase: false }`) against real
+  `git check-ignore --no-index --stdin -z` (`core.ignorecase = false`) across
+  brackets, `pinWildcards` multi-stars, escapes, whitespace, multi-rule negation,
+  and existing directories—reaching `0` disagreements (see `NULL-RESULTS.md`).
+
 ---
 
 ## What this repo got wrong
 
 Kept deliberately, because a hunt log that only lists hits is worthless.
 
-Raw anomalies produced across the evening: **roughly 450. Upstream-tracked
-behaviors surfaced: 3** (one open correctness defect, one matcher defect since
-fixed on upstream `master` via PR #196 but unreleased on npm, and one
-adjudicated expected behavior). **Novel defects: 0.** The great majority of
-that noise was self-inflicted:
+Raw anomalies produced across the initial 2026-08-03 evening: **roughly 450.
+Upstream-tracked behaviors surfaced: 3** (one open correctness defect, one
+matcher defect since fixed on upstream `master` via PR #196 but unreleased on
+npm, and one adjudicated expected behavior). **Novel defects from that evening:
+0.** The great majority of that noise was self-inflicted:
 
 - **22 false `simplifyRange` findings.** The harness passed `simplifyRange` a
   pre-filtered list containing only *matching* versions, then compared the result
@@ -223,6 +272,11 @@ upstream `master` in [PR #196](https://github.com/micromatch/picomatch/pull/196)
 The other 66 are mostly globstar and trailing-path semantics that these libraries
 are documented to treat differently, and are **not** claimed as defects here.
 
+The 2026-12-03 Stage 4 pass added four more caught-and-discarded scouting
+mistakes (default `ignorecase: true` on Linux, leading-`:` git pathspec magic,
+documented `path.posix.matchesGlob` backslash separation, and `./**` prefix
+normalization); all four are recorded in `FINDINGS-LOG.md`.
+
 ---
 
 ## Why the null results are in the repo
@@ -231,9 +285,10 @@ are documented to treat differently, and are **not** claimed as defects here.
 four separate invariants, with an input alphabet deliberately loaded with lines
 that look like patch syntax (`---`, `+++`, `@@`, `\ No newline at end of file`).
 jsdiff survives all of it. `harnesses/semver-invariants.js` likewise finds
-nothing new.
+nothing new, and `harnesses/gitignore-differential.ts` records `0` disagreements
+across 33,282 aligned checks of `ignore@7.0.17` against real `git check-ignore`.
 
-Both are kept and both run in `npm run verify`. Anyone can publish hits.
+All three are kept and all run in `npm run verify`. Anyone can publish hits.
 
 ---
 
@@ -242,12 +297,14 @@ Both are kept and both run in `npm run verify`. Anyone can publish hits.
 The original fuzzing, analysis, and patches were produced by Claude working
 under my direction on 2026-08-03. The middleware projection, compiler X-ray,
 TypeScript suite, and demo were developed with Codex, with Gemini contributing
-research and sequencing ideas. Rather than ask you to trust the agents or the
-narrative: every result is reproducible with `npm run verify`, every generator
-is seeded, and the upstream links are available for adjudication. Credit for
-the upstream issues belongs to the people who reported them first, named and
-linked above.
+research, sequencing, and the Stage 4 cross-runtime glob & `.gitignore`
+expansion. Rather than ask you to trust the agents or the narrative: every
+result is reproducible with `npm run verify`, every generator is seeded, and
+upstream links are provided for adjudication. Credit for previously reported
+upstream issues belongs to the people who reported them first, named and linked
+above.
 
-MIT licensed. Nothing here is a security vulnerability; every claimed defect or
-contested behavior is documented in the linked upstream trackers, and no
-disclosure embargo applies.
+MIT licensed. Nothing here is a security vulnerability; every previously
+reported defect or contested behavior is linked to its upstream tracker, the
+unfiled candidate Node.js `fs.globSync` correctness defect is documented locally
+pending owner review, and no disclosure embargo applies.
