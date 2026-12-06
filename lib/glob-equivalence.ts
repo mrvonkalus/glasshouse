@@ -20,6 +20,7 @@ import {
   singleChar,
 } from './char-intervals'
 import {
+  DEFAULT_MAX_AST_NODES,
   DEFAULT_MAX_QUANTIFIER_EXPANSION,
   type OutOfFragmentReason,
   type ParseRegexOptions,
@@ -27,6 +28,7 @@ import {
   parseRegex,
 } from './regex-ast'
 import {
+  DEFAULT_MAX_DERIVATIVE_STEPS,
   DEFAULT_MAX_DFA_STATES,
   DEFAULT_MAX_FORMULA_NODES,
   type DfaBudget,
@@ -35,6 +37,7 @@ import {
   buildDomainDfa,
   compileRegexToDfa,
   dfaAccepts,
+  dfaAll,
   dfaCharMinterms,
   dfaComplement,
   dfaConcat,
@@ -77,8 +80,10 @@ export type EquivalenceOptions = {
   readonly alphabetProfile?: AlphabetProfile
   readonly includeLineTerminators?: boolean
   readonly maxQuantifierExpansion?: number
+  readonly maxAstNodes?: number
   readonly maxDfaStates?: number
   readonly maxFormulaNodes?: number
+  readonly maxDerivativeSteps?: number
   readonly maxProductStates?: number
 }
 
@@ -241,10 +246,10 @@ function validateMinimatchOptions (
         detail: `Minimatch option 'platform=${JSON.stringify(value)}' is outside the POSIX fragment`,
       }
     }
-    if (key === 'optimizationLevel' && typeof value === 'number' && value >= 2) {
+    if (key === 'optimizationLevel' && value !== 0 && value !== 1) {
       return {
         ok: false,
-        detail: `Minimatch option 'optimizationLevel=${value}' alters input path normalization and is outside the supported fragment`,
+        detail: `Minimatch option 'optimizationLevel=${JSON.stringify(value)}' alters input path normalization or is outside the supported fragment (expected 0 or 1)`,
       }
     }
   }
@@ -558,6 +563,72 @@ function prepareMinimatchFaithful (
   }
 }
 
+/**
+ * Builds the exact `(2 * minRuns)`-state DFA accepting strings containing at
+ * least `minRuns` maximal contiguous runs of `'/'` (matching the exact
+ * segment-count lower bound in `minimatch@10.2.6` `#matchGlobstar`).
+ */
+function dfaAtLeastSlashRuns (
+  minRuns: number,
+  mCount: number,
+  slashMinterm: number,
+  maxStates: number
+): { ok: true; dfa: SymbolicDfa } | { ok: false; reason: OutOfFragmentReason; detail: string } {
+  if (minRuns <= 0) {
+    return { ok: true, dfa: dfaAll(mCount) }
+  }
+  if (slashMinterm < 0) {
+    return { ok: true, dfa: dfaEmpty(mCount) }
+  }
+  const numStates = 2 * minRuns
+  if (numStates > maxStates) {
+    return {
+      ok: false,
+      reason: 'state-limit-exceeded',
+      detail: `Slash-run lower-bound DFA (${minRuns} runs) requires ${numStates} states > maxDfaStates=${maxStates}`,
+    }
+  }
+  const done = numStates - 1
+  const accept = new Uint8Array(numStates)
+  accept[done] = 1
+  const transitions = new Int32Array(numStates * mCount)
+
+  // State 0: (runs=0, inSlash=false)
+  for (let m = 0; m < mCount; m++) {
+    transitions[m] = m === slashMinterm ? (minRuns === 1 ? done : 1) : 0
+  }
+  // For r = 1 .. minRuns - 1:
+  //   state (2*r - 1): (runs=r, inSlash=true)
+  //   state (2*r):     (runs=r, inSlash=false)
+  for (let r = 1; r < minRuns; r++) {
+    const inSlashState = 2 * r - 1
+    const afterSlashState = 2 * r
+    const nextRunState = r + 1 === minRuns ? done : 2 * (r + 1) - 1
+    const inBase = inSlashState * mCount
+    const afterBase = afterSlashState * mCount
+    for (let m = 0; m < mCount; m++) {
+      transitions[inBase + m] = m === slashMinterm ? inSlashState : afterSlashState
+      transitions[afterBase + m] = m === slashMinterm ? nextRunState : afterSlashState
+    }
+  }
+  // Accepting sink state `done`
+  const doneBase = done * mCount
+  for (let m = 0; m < mCount; m++) {
+    transitions[doneBase + m] = done
+  }
+
+  return {
+    ok: true,
+    dfa: {
+      numMinterms: mCount,
+      startState: 0,
+      numStates,
+      accept,
+      transitions,
+    },
+  }
+}
+
 function buildPreparedMinimatchDfa (
   prep: Extract<PreparedMinimatch, { ok: true }>,
   partition: MintermPartition,
@@ -584,18 +655,21 @@ function buildPreparedMinimatchDfa (
   if (!segUniverseRes.ok) return segUniverseRes
   const segUniverse = segUniverseRes.dfa
 
+  // Strictly non-empty segment (Σ \ {'/'})+ required for every interior segment
+  // under minimatch's `slashSplit` (`p.split(/\/+/)`): only file[0] and
+  // file[file.length - 1] may be "", never an interior segment between two `/+`.
+  const nonEmptySegRes = dfaPlus(nonSlashChar, maxStates)
+  if (!nonEmptySegRes.ok) return nonEmptySegRes
+  const nonEmptySeg = nonEmptySegRes.dfa
+
   const slashChar = slashMinterm >= 0 ? dfaCharMinterms(mCount, [slashMinterm]) : dfaEmpty(mCount)
   const sepRes = dfaPlus(slashChar, maxStates)
   if (!sepRes.ok) return sepRes
   const sepDfa = sepRes.dfa // /+
 
-  const optTrailingSepRes = dfaUnion(dfaEpsilon(mCount), sepDfa, maxStates)
-  if (!optTrailingSepRes.ok) return optTrailingSepRes
-  const optTrailingSep = optTrailingSepRes.dfa // ε | /+
-
   // Valid globstar-skipped segment in (Σ \ {'/'})*:
-  //   dot: false -> !f.startsWith('.')  (note: '' is permitted!)
-  //   dot: true  -> f !== '.' && f !== '..' (note: '' is permitted!)
+  //   dot: false -> !f.startsWith('.')  (note: '' is permitted at index 0 / last)
+  //   dot: true  -> f !== '.' && f !== '..' (note: '' is permitted at index 0 / last)
   let gsSegDfa: SymbolicDfa
   if (prep.dot) {
     const dotLit = dfaLiteral(partition, '.', maxStates)
@@ -617,25 +691,48 @@ function buildPreparedMinimatchDfa (
     gsSegDfa = diff.dfa
   }
 
-  // (GS_SEG · SEP)*
-  const gsSepRes = dfaConcat(gsSegDfa, sepDfa, maxStates)
-  if (!gsSepRes.ok) return gsSepRes
-  const gsSepStarRes = dfaStar(gsSepRes.dfa, maxStates)
-  if (!gsSepStarRes.ok) return gsSepStarRes
-  const gsSepStar = gsSepStarRes.dfa
+  // Strictly non-empty interior globstar segment: GS_SEG ∩ (Σ \ {'/'})+
+  const gsSegNonEmptyRes = dfaIntersect(gsSegDfa, nonEmptySeg, maxStates)
+  if (!gsSegNonEmptyRes.ok) return gsSegNonEmptyRes
+  const gsSegNonEmpty = gsSegNonEmptyRes.dfa
 
-  // GS_SEG · (SEP · GS_SEG)*  (>= 1 valid globstar segment)
-  const sepGsRes = dfaConcat(sepDfa, gsSegDfa, maxStates)
-  if (!sepGsRes.ok) return sepGsRes
-  const sepGsStarRes = dfaStar(sepGsRes.dfa, maxStates)
-  if (!sepGsStarRes.ok) return sepGsStarRes
-  const gsOneOrMoreRes = dfaConcat(gsSegDfa, sepGsStarRes.dfa, maxStates)
-  if (!gsOneOrMoreRes.ok) return gsOneOrMoreRes
-  const gsOneOrMore = gsOneOrMoreRes.dfa
+  // (GS_NE · SEP)* : 0 or more interior skipped segments, each followed by /+
+  const gsNeSepRes = dfaConcat(gsSegNonEmpty, sepDfa, maxStates)
+  if (!gsNeSepRes.ok) return gsNeSepRes
+  const midGsSepStarRes = dfaStar(gsNeSepRes.dfa, maxStates)
+  if (!midGsSepStarRes.ok) return midGsSepStarRes
+  const midGsSepStar = midGsSepStarRes.dfa
+
+  // (SEP · GS_NE)* : 0 or more interior skipped segments, each preceded by /+
+  const sepGsNeRes = dfaConcat(sepDfa, gsSegNonEmpty, maxStates)
+  if (!sepGsNeRes.ok) return sepGsNeRes
+  const midSepGsStarRes = dfaStar(sepGsNeRes.dfa, maxStates)
+  if (!midSepGsStarRes.ok) return midSepGsStarRes
+  const midSepGsStar = midSepGsStarRes.dfa
+
+  // GS_SEG · SEP · (GS_NE · SEP)* : >= 1 leading skipped segments starting at index 0
+  const leadFirstRes = dfaConcat(gsSegDfa, sepDfa, maxStates)
+  if (!leadFirstRes.ok) return leadFirstRes
+  const leadingGsOneOrMorePrefixRes = dfaConcat(leadFirstRes.dfa, midGsSepStar, maxStates)
+  if (!leadingGsOneOrMorePrefixRes.ok) return leadingGsOneOrMorePrefixRes
+  const leadingGsOneOrMorePrefix = leadingGsOneOrMorePrefixRes.dfa
+
+  // (GS_NE · SEP)* · GS_SEG : >= 1 trailing skipped segments ending at index L - 1
+  const trailingGsOneOrMoreRes = dfaConcat(midGsSepStar, gsSegDfa, maxStates)
+  if (!trailingGsOneOrMoreRes.ok) return trailingGsOneOrMoreRes
+  const trailingGsOneOrMore = trailingGsOneOrMoreRes.dfa
+
+  // Bare `**` covering entire path: GS_SEG | (GS_SEG · SEP · (GS_NE · SEP)* · GS_SEG)
+  const bareMultiRes = dfaConcat(leadingGsOneOrMorePrefix, gsSegDfa, maxStates)
+  if (!bareMultiRes.ok) return bareMultiRes
+  const bareGsOneOrMoreRes = dfaUnion(gsSegDfa, bareMultiRes.dfa, maxStates)
+  if (!bareGsOneOrMoreRes.ok) return bareGsOneOrMoreRes
+  const bareGsOneOrMore = bareGsOneOrMoreRes.dfa
 
   const compileSeg = (
     seg: Exclude<PreparedMinimatchSeg, { kind: 'globstar' }>,
-    restrictToGsSeg: boolean
+    restrictToGsSeg: boolean,
+    mustBeNonEmpty: boolean
   ): { ok: true; dfa: SymbolicDfa } | { ok: false; reason: OutOfFragmentReason; detail: string } => {
     let baseDfa: SymbolicDfa
     if (seg.kind === 'literal') {
@@ -650,7 +747,12 @@ function buildPreparedMinimatchDfa (
       baseDfa = clipped.dfa
     }
     if (restrictToGsSeg) {
-      return dfaIntersect(baseDfa, gsSegDfa, maxStates)
+      const gsRes = dfaIntersect(baseDfa, gsSegDfa, maxStates)
+      if (!gsRes.ok) return gsRes
+      baseDfa = gsRes.dfa
+    }
+    if (mustBeNonEmpty) {
+      return dfaIntersect(baseDfa, nonEmptySeg, maxStates)
     }
     return { ok: true, dfa: baseDfa }
   }
@@ -668,18 +770,56 @@ function buildPreparedMinimatchDfa (
     return { ok: true, dfa: acc }
   }
 
+  /**
+   * Compiles a contiguous sequence of non-globstar segments, enforcing the
+   * exact `slashSplit` (`/\/+/`) invariant: any segment both preceded by a
+   * separator and followed by a separator is interior and MUST be non-empty.
+   */
   const compileSegmentSeq = (
     segs: readonly Exclude<PreparedMinimatchSeg, { kind: 'globstar' }>[],
-    restrictToGsSeg: boolean
+    restrictToGsSeg: boolean,
+    precededBySep: boolean,
+    followedBySep: boolean
   ): { ok: true; dfa: SymbolicDfa } | { ok: false; reason: OutOfFragmentReason; detail: string } => {
     const pieces: SymbolicDfa[] = []
     for (let i = 0; i < segs.length; i++) {
       if (i > 0) pieces.push(sepDfa)
-      const c = compileSeg(segs[i], restrictToGsSeg)
+      const hasPrevSep = precededBySep || i > 0
+      const hasNextSep = followedBySep || i < segs.length - 1
+      const mustBeNonEmpty = hasPrevSep && hasNextSep
+      const c = compileSeg(segs[i], restrictToGsSeg, mustBeNonEmpty)
       if (!c.ok) return c
       pieces.push(c.dfa)
     }
     return concatChain(pieces)
+  }
+
+  /**
+   * Models `minimatch@10.2.6` `#matchGlobstar` (`index.js:707-723`) greedy
+   * tail-first priority: the trailing-`/` fallback branch (`tailStart--`) is
+   * ONLY taken when `#matchOne(file, tail, false, file.length - tail.length, 0)`
+   * returns `false` on the trailing-`/` input.
+   */
+  const applyTrailingTailGuard = (
+    trailingCandidate: SymbolicDfa,
+    tail: readonly Exclude<PreparedMinimatchSeg, { kind: 'globstar' }>[]
+  ): { ok: true; dfa: SymbolicDfa } | { ok: false; reason: OutOfFragmentReason; detail: string } => {
+    const lastSegRes = compileSeg(tail[tail.length - 1], false, false)
+    if (!lastSegRes.ok) return lastSegRes
+    const lastAcceptsEmpty = lastSegRes.dfa.accept[lastSegRes.dfa.startState] === 1
+    if (!lastAcceptsEmpty) {
+      return { ok: true, dfa: trailingCandidate }
+    }
+    if (tail.length === 1) {
+      // Every string ending in /+ has file[L-1] === '' matching tail[0], so the
+      // `if` branch always succeeds and the trailing-slash `else` branch is unreachable.
+      return { ok: true, dfa: dfaEmpty(mCount) }
+    }
+    const prefixRes = compileSegmentSeq(tail.slice(0, tail.length - 1), false, true, true)
+    if (!prefixRes.ok) return prefixRes
+    const blockerRes = concatChain([dfaAll(mCount), sepDfa, prefixRes.dfa, sepDfa])
+    if (!blockerRes.ok) return blockerRes
+    return dfaDifference(trailingCandidate, blockerRes.dfa, maxStates)
   }
 
   let unionDfa: SymbolicDfa = dfaEmpty(mCount)
@@ -690,11 +830,22 @@ function buildPreparedMinimatchDfa (
 
     if (firstGs === -1) {
       const nonGsRow = row as readonly Exclude<PreparedMinimatchSeg, { kind: 'globstar' }>[]
-      const seqRes = compileSegmentSeq(nonGsRow, false)
-      if (!seqRes.ok) return seqRes
-      const withTrail = dfaConcat(seqRes.dfa, optTrailingSep, maxStates)
-      if (!withTrail.ok) return withTrail
-      rowDfa = withTrail.dfa
+      if (nonGsRow.length === 0) {
+        rowDfa = dfaEmpty(mCount)
+      } else {
+        // Exact length branch (L = n)
+        const exactRes = compileSegmentSeq(nonGsRow, false, false, false)
+        if (!exactRes.ok) return exactRes
+        // Trailing-slash branch (L = n + 1, file[n] === ''): row[last] becomes
+        // interior whenever n >= 2 (and stays index 0 when n === 1).
+        const trailBaseRes = compileSegmentSeq(nonGsRow, false, false, true)
+        if (!trailBaseRes.ok) return trailBaseRes
+        const trailRes = dfaConcat(trailBaseRes.dfa, sepDfa, maxStates)
+        if (!trailRes.ok) return trailRes
+        const mergedRow = dfaUnion(exactRes.dfa, trailRes.dfa, maxStates)
+        if (!mergedRow.ok) return mergedRow
+        rowDfa = mergedRow.dfa
+      }
     } else {
       let lastGs = firstGs
       for (let i = row.length - 1; i >= firstGs; i--) {
@@ -723,58 +874,158 @@ function buildPreparedMinimatchDfa (
         bodyChunks.push(cur)
       }
 
-      const pieces: SymbolicDfa[] = []
-
       if (bodyChunks.length === 0) {
         // Single GLOBSTAR: head / ** / tail
         if (head.length === 0 && tail.length === 0) {
-          pieces.push(gsOneOrMore)
+          rowDfa = bareGsOneOrMore
         } else if (head.length > 0 && tail.length === 0) {
-          const headRes = compileSegmentSeq(head, false)
+          const headRes = compileSegmentSeq(head, false, false, true)
           if (!headRes.ok) return headRes
-          pieces.push(headRes.dfa, sepDfa, gsOneOrMore)
+          const chainRes = concatChain([headRes.dfa, sepDfa, trailingGsOneOrMore])
+          if (!chainRes.ok) return chainRes
+          rowDfa = chainRes.dfa
         } else if (head.length === 0 && tail.length > 0) {
-          const tailRes = compileSegmentSeq(tail, false)
-          if (!tailRes.ok) return tailRes
-          pieces.push(gsSepStar, tailRes.dfa, optTrailingSep)
+          // Direct branch: k = 0 (tail starts at index 0) OR k >= 1 (preceded by GS prefix)
+          const tailStartRes = compileSegmentSeq(tail, false, false, false)
+          if (!tailStartRes.ok) return tailStartRes
+          const tailAfterRes = compileSegmentSeq(tail, false, true, false)
+          if (!tailAfterRes.ok) return tailAfterRes
+          const kGe1Direct = dfaConcat(leadingGsOneOrMorePrefix, tailAfterRes.dfa, maxStates)
+          if (!kGe1Direct.ok) return kGe1Direct
+          const directRes = dfaUnion(tailStartRes.dfa, kGe1Direct.dfa, maxStates)
+          if (!directRes.ok) return directRes
+
+          // Trailing-slash fallback branch (else of index.js:707-723)
+          const tailTrailStartRes = compileSegmentSeq(tail, false, false, true)
+          if (!tailTrailStartRes.ok) return tailTrailStartRes
+          const tailTrailAfterRes = compileSegmentSeq(tail, false, true, true)
+          if (!tailTrailAfterRes.ok) return tailTrailAfterRes
+          const kGe1Trail = dfaConcat(leadingGsOneOrMorePrefix, tailTrailAfterRes.dfa, maxStates)
+          if (!kGe1Trail.ok) return kGe1Trail
+          const trailUnion = dfaUnion(tailTrailStartRes.dfa, kGe1Trail.dfa, maxStates)
+          if (!trailUnion.ok) return trailUnion
+          const trailCandidate = dfaConcat(trailUnion.dfa, sepDfa, maxStates)
+          if (!trailCandidate.ok) return trailCandidate
+          const guardedTrail = applyTrailingTailGuard(trailCandidate.dfa, tail)
+          if (!guardedTrail.ok) return guardedTrail
+
+          const mergedRow = dfaUnion(directRes.dfa, guardedTrail.dfa, maxStates)
+          if (!mergedRow.ok) return mergedRow
+          rowDfa = mergedRow.dfa
         } else {
-          const headRes = compileSegmentSeq(head, false)
+          // head.length > 0 && tail.length > 0
+          const headRes = compileSegmentSeq(head, false, false, true)
           if (!headRes.ok) return headRes
-          const tailRes = compileSegmentSeq(tail, false)
-          if (!tailRes.ok) return tailRes
-          pieces.push(headRes.dfa, sepDfa, gsSepStar, tailRes.dfa, optTrailingSep)
+          const prefixRes = concatChain([headRes.dfa, sepDfa, midGsSepStar])
+          if (!prefixRes.ok) return prefixRes
+
+          const tailAfterRes = compileSegmentSeq(tail, false, true, false)
+          if (!tailAfterRes.ok) return tailAfterRes
+          const directRes = dfaConcat(prefixRes.dfa, tailAfterRes.dfa, maxStates)
+          if (!directRes.ok) return directRes
+
+          const tailTrailAfterRes = compileSegmentSeq(tail, false, true, true)
+          if (!tailTrailAfterRes.ok) return tailTrailAfterRes
+          const trailCandidate = concatChain([prefixRes.dfa, tailTrailAfterRes.dfa, sepDfa])
+          if (!trailCandidate.ok) return trailCandidate
+          const guardedTrail = applyTrailingTailGuard(trailCandidate.dfa, tail)
+          if (!guardedTrail.ok) return guardedTrail
+
+          const mergedRow = dfaUnion(directRes.dfa, guardedTrail.dfa, maxStates)
+          if (!mergedRow.ok) return mergedRow
+          rowDfa = mergedRow.dfa
         }
       } else {
-        // Multiple GLOBSTARs: mirrors minimatch@10.2.6 #matchGlobStarBodySections
-        // (including line 791 where tail segments after the last body chunk are
-        // also checked against GS_SEG).
-        if (head.length > 0) {
-          const headRes = compileSegmentSeq(head, false)
-          if (!headRes.ok) return headRes
-          pieces.push(headRes.dfa, sepDfa)
+        // Multiple GLOBSTARs: mirrors minimatch@10.2.6 `#matchGlobstar` &
+        // `#matchGlobStarBodySections` (`index.js:752-825`) verbatim, including:
+        //   - reversed `nonGsPartsSums` segment-count lower bound `after_c`
+        //   - tail segments checked against `GS_SEG` (`index.js:791`)
+        //   - greedy tail-first priority before trailing-`/` fallback (`index.js:707-723`)
+        const k = bodyChunks.length
+        const nonGsPartsSums: number[] = [0]
+        let nonGsParts = 0
+        for (let c = 0; c < k - 1; c++) {
+          nonGsParts += bodyChunks[c].length
+          nonGsPartsSums.push(nonGsParts)
         }
-        pieces.push(gsSepStar)
-        for (let cIdx = 0; cIdx < bodyChunks.length; cIdx++) {
-          if (cIdx > 0) {
-            pieces.push(sepDfa, gsSepStar)
-          }
-          const chunkRes = compileSegmentSeq(bodyChunks[cIdx], false)
-          if (!chunkRes.ok) return chunkRes
-          pieces.push(chunkRes.dfa)
+        const requiredAfter: number[] = new Array(k)
+        const trueSuffixSum: number[] = new Array(k)
+        let runningSuffix = 0
+        for (let c = k - 1; c >= 0; c--) {
+          trueSuffixSum[c] = runningSuffix
+          runningSuffix += bodyChunks[c].length
+          requiredAfter[c] = nonGsPartsSums[k - 1 - c]
         }
+
+        // Build suffix after bodyChunks[c] backwards from c = k - 1 down to c = 0
+        let suffixDfa: SymbolicDfa
         if (tail.length === 0) {
-          // Pattern ends in ** -> requires >= 1 valid globstar segment after last chunk
-          pieces.push(sepDfa, gsOneOrMore)
+          const baseSuffix = dfaConcat(sepDfa, trailingGsOneOrMore, maxStates)
+          if (!baseSuffix.ok) return baseSuffix
+          suffixDfa = baseSuffix.dfa
         } else {
-          const tailRes = compileSegmentSeq(tail, true)
-          if (!tailRes.ok) return tailRes
-          pieces.push(sepDfa, gsSepStar, tailRes.dfa, optTrailingSep)
+          suffixDfa = midSepGsStar
+        }
+
+        for (let c = k - 2; c >= 0; c--) {
+          const nextChunkRes = compileSegmentSeq(bodyChunks[c + 1], false, true, true)
+          if (!nextChunkRes.ok) return nextChunkRes
+          const extendedRes = concatChain([sepDfa, midGsSepStar, nextChunkRes.dfa, suffixDfa])
+          if (!extendedRes.ok) return extendedRes
+          suffixDfa = extendedRes.dfa
+
+          if (requiredAfter[c] > trueSuffixSum[c]) {
+            const minRunsRes = dfaAtLeastSlashRuns(requiredAfter[c], mCount, slashMinterm, maxStates)
+            if (!minRunsRes.ok) return minRunsRes
+            const boundedRes = dfaIntersect(suffixDfa, minRunsRes.dfa, maxStates)
+            if (!boundedRes.ok) return boundedRes
+            suffixDfa = boundedRes.dfa
+          }
+        }
+
+        let bodyWithSuffix: SymbolicDfa
+        if (head.length > 0) {
+          const headRes = compileSegmentSeq(head, false, false, true)
+          if (!headRes.ok) return headRes
+          const chunk0Res = compileSegmentSeq(bodyChunks[0], false, true, true)
+          if (!chunk0Res.ok) return chunk0Res
+          const chainRes = concatChain([headRes.dfa, sepDfa, midGsSepStar, chunk0Res.dfa, suffixDfa])
+          if (!chainRes.ok) return chainRes
+          bodyWithSuffix = chainRes.dfa
+        } else {
+          const chunk0StartRes = compileSegmentSeq(bodyChunks[0], false, false, true)
+          if (!chunk0StartRes.ok) return chunk0StartRes
+          const chunk0MidRes = compileSegmentSeq(bodyChunks[0], false, true, true)
+          if (!chunk0MidRes.ok) return chunk0MidRes
+          const leadBranch = dfaConcat(leadingGsOneOrMorePrefix, chunk0MidRes.dfa, maxStates)
+          if (!leadBranch.ok) return leadBranch
+          const chunk0Union = dfaUnion(chunk0StartRes.dfa, leadBranch.dfa, maxStates)
+          if (!chunk0Union.ok) return chunk0Union
+          const bodyRes = dfaConcat(chunk0Union.dfa, suffixDfa, maxStates)
+          if (!bodyRes.ok) return bodyRes
+          bodyWithSuffix = bodyRes.dfa
+        }
+
+        if (tail.length === 0) {
+          rowDfa = bodyWithSuffix
+        } else {
+          const tailDirectRes = compileSegmentSeq(tail, true, true, false)
+          if (!tailDirectRes.ok) return tailDirectRes
+          const directRes = concatChain([bodyWithSuffix, sepDfa, tailDirectRes.dfa])
+          if (!directRes.ok) return directRes
+
+          const tailTrailRes = compileSegmentSeq(tail, true, true, true)
+          if (!tailTrailRes.ok) return tailTrailRes
+          const trailCandidate = concatChain([bodyWithSuffix, sepDfa, tailTrailRes.dfa, sepDfa])
+          if (!trailCandidate.ok) return trailCandidate
+          const guardedTrail = applyTrailingTailGuard(trailCandidate.dfa, tail)
+          if (!guardedTrail.ok) return guardedTrail
+
+          const mergedRow = dfaUnion(directRes.dfa, guardedTrail.dfa, maxStates)
+          if (!mergedRow.ok) return mergedRow
+          rowDfa = mergedRow.dfa
         }
       }
-
-      const chainRes = concatChain(pieces)
-      if (!chainRes.ok) return chainRes
-      rowDfa = chainRes.dfa
     }
 
     const merged = dfaUnion(unionDfa, rowDfa, maxStates)
@@ -798,8 +1049,10 @@ export function compileMinimatchFaithful (
     readonly alphabetProfile?: AlphabetProfile
     readonly includeLineTerminators?: boolean
     readonly maxQuantifierExpansion?: number
+    readonly maxAstNodes?: number
     readonly maxDfaStates?: number
     readonly maxFormulaNodes?: number
+    readonly maxDerivativeSteps?: number
   } = {}
 ): FaithfulCompileResult {
   const alphabet = resolveAlphabet({
@@ -809,10 +1062,12 @@ export function compileMinimatchFaithful (
   const parseOpts: ParseRegexOptions = {
     alphabet,
     maxQuantifierExpansion: options.maxQuantifierExpansion ?? DEFAULT_MAX_QUANTIFIER_EXPANSION,
+    maxAstNodes: options.maxAstNodes ?? DEFAULT_MAX_AST_NODES,
   }
   const budget: DfaBudget = {
     maxDfaStates: options.maxDfaStates ?? DEFAULT_MAX_DFA_STATES,
     maxFormulaNodes: options.maxFormulaNodes ?? DEFAULT_MAX_FORMULA_NODES,
+    maxDerivativeSteps: options.maxDerivativeSteps ?? DEFAULT_MAX_DERIVATIVE_STEPS,
   }
   const prep = prepareMinimatchFaithful(pattern, mmOpts, parseOpts)
   if (!prep.ok) {
@@ -843,8 +1098,10 @@ export function compilePicomatchFaithful (
     readonly alphabetProfile?: AlphabetProfile
     readonly includeLineTerminators?: boolean
     readonly maxQuantifierExpansion?: number
+    readonly maxAstNodes?: number
     readonly maxDfaStates?: number
     readonly maxFormulaNodes?: number
+    readonly maxDerivativeSteps?: number
   } = {}
 ): FaithfulCompileResult {
   const optCheck = validatePicomatchOptions(pmOpts)
@@ -870,10 +1127,12 @@ export function compilePicomatchFaithful (
   const parseOpts: ParseRegexOptions = {
     alphabet,
     maxQuantifierExpansion: options.maxQuantifierExpansion ?? DEFAULT_MAX_QUANTIFIER_EXPANSION,
+    maxAstNodes: options.maxAstNodes ?? DEFAULT_MAX_AST_NODES,
   }
   const budget: DfaBudget = {
     maxDfaStates: options.maxDfaStates ?? DEFAULT_MAX_DFA_STATES,
     maxFormulaNodes: options.maxFormulaNodes ?? DEFAULT_MAX_FORMULA_NODES,
+    maxDerivativeSteps: options.maxDerivativeSteps ?? DEFAULT_MAX_DERIVATIVE_STEPS,
   }
 
   const parsed = parseRegex(pmRe, parseOpts)
@@ -920,8 +1179,10 @@ export function checkRegexEquivalence (
     readonly alphabetProfile?: AlphabetProfile
     readonly includeLineTerminators?: boolean
     readonly maxQuantifierExpansion?: number
+    readonly maxAstNodes?: number
     readonly maxDfaStates?: number
     readonly maxFormulaNodes?: number
+    readonly maxDerivativeSteps?: number
     readonly maxProductStates?: number
   } = {}
 ):
@@ -945,10 +1206,12 @@ export function checkRegexEquivalence (
   const parseOpts: ParseRegexOptions = {
     alphabet,
     maxQuantifierExpansion: options.maxQuantifierExpansion ?? DEFAULT_MAX_QUANTIFIER_EXPANSION,
+    maxAstNodes: options.maxAstNodes ?? DEFAULT_MAX_AST_NODES,
   }
   const budget: DfaBudget = {
     maxDfaStates: options.maxDfaStates ?? DEFAULT_MAX_DFA_STATES,
     maxFormulaNodes: options.maxFormulaNodes ?? DEFAULT_MAX_FORMULA_NODES,
+    maxDerivativeSteps: options.maxDerivativeSteps ?? DEFAULT_MAX_DERIVATIVE_STEPS,
   }
   const maxProductStates = options.maxProductStates ?? DEFAULT_MAX_PRODUCT_STATES
 
@@ -1040,10 +1303,12 @@ export function checkGlobEquivalence (
   const parseOpts: ParseRegexOptions = {
     alphabet,
     maxQuantifierExpansion: options.maxQuantifierExpansion ?? DEFAULT_MAX_QUANTIFIER_EXPANSION,
+    maxAstNodes: options.maxAstNodes ?? DEFAULT_MAX_AST_NODES,
   }
   const budget: DfaBudget = {
     maxDfaStates: options.maxDfaStates ?? DEFAULT_MAX_DFA_STATES,
     maxFormulaNodes: options.maxFormulaNodes ?? DEFAULT_MAX_FORMULA_NODES,
+    maxDerivativeSteps: options.maxDerivativeSteps ?? DEFAULT_MAX_DERIVATIVE_STEPS,
   }
   const maxStates = budget.maxDfaStates ?? DEFAULT_MAX_DFA_STATES
   const maxProductStates = options.maxProductStates ?? DEFAULT_MAX_PRODUCT_STATES

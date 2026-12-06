@@ -106,7 +106,7 @@ export type CorpusMatrixRow = {
   readonly typeIICount: number
   readonly bothDirectionsCount: number
   readonly regexVerifiedCount: number
-  readonly liveMatcherVerifiedCount: number
+  readonly liveVerifiedNonEqCount: number
   readonly regexVsMatcherDriftCount: number
   readonly maxLeftDfaStates: number
   readonly maxRightDfaStates: number
@@ -291,7 +291,7 @@ function buildTargetedProbes (): TargetedProbeEntry[] {
     {
       id: 'literal-bracket-segment',
       description: '[!a]/[ab] { posix: true, strictSlashes: true } (regex-level, D_posix_norm)',
-      upstreamNote: 'picomatch#71 / PR #219 (open): [ab] compiles to (?:\\[ab\\]|[ab]) matching literal "[ab]"',
+      upstreamNote: 'picomatch lib/parse.js compiles [ab] to (?:\\[ab\\]|[ab]) matching literal "[ab]" (distinct from #71 / PR #219 input === glob in lib/picomatch.js)',
       pattern: '[!a]/[ab]',
       options: {
         picomatchOptions: { posix: true, strictSlashes: true },
@@ -342,7 +342,7 @@ function buildTargetedProbes (): TargetedProbeEntry[] {
     {
       id: 'globstar-newline-d-posix',
       description: '** with line terminators (matcher-faithful, D_posix_norm)',
-      upstreamNote: 'picomatch#281 (open) / PR #215: unflagged "." excludes "\\n" in picomatch **',
+      upstreamNote: 'picomatch#281 (open) / merged PR #202 (unreleased on npm through 4.0.7): unflagged "." excludes "\\n" in picomatch **',
       pattern: '**',
       options: {
         includeLineTerminators: true,
@@ -537,12 +537,27 @@ export function buildAutomataEquivalenceReport (
 
   let totalEquivalenceChecks = 0
   let totalWitnessesVerified = 0
+  let internalRegexMismatches = 0
+  let matcherFaithfulMismatches = 0
 
   const countResult = (r: EquivalenceResult): void => {
     totalEquivalenceChecks++
     if (r.status === 'non-equivalent') {
-      if (r.typeIWitness) totalWitnessesVerified++
-      if (r.typeIIWitness) totalWitnessesVerified++
+      const witnesses = [r.typeIWitness, r.typeIIWitness].filter(
+        (w): w is WitnessEvidence => w !== null
+      )
+      for (const w of witnesses) {
+        totalWitnessesVerified++
+        if (!w.regexVerified) {
+          internalRegexMismatches++
+        }
+        if (
+          (r.layer === 'matcher-faithful' || r.layer === 'minimatch-self-audit') &&
+          !w.liveMatcherVerified
+        ) {
+          matcherFaithfulMismatches++
+        }
+      }
     }
   }
 
@@ -561,7 +576,7 @@ export function buildAutomataEquivalenceReport (
       let typeIICount = 0
       let bothDirectionsCount = 0
       let regexVerifiedCount = 0
-      let liveMatcherVerifiedCount = 0
+      let liveVerifiedNonEqCount = 0
       let regexVsMatcherDriftCount = 0
       let maxLeftDfaStates = 0
       let maxRightDfaStates = 0
@@ -592,7 +607,6 @@ export function buildAutomataEquivalenceReport (
         }
 
         if (res.regexVerified) regexVerifiedCount++
-        if (res.liveMatcherVerified) liveMatcherVerifiedCount++
         if (res.regexVsMatcherDrift) regexVsMatcherDriftCount++
 
         if (res.status === 'equivalent') {
@@ -602,6 +616,7 @@ export function buildAutomataEquivalenceReport (
           }
         } else {
           nonEquivalentCount++
+          if (res.liveMatcherVerified) liveVerifiedNonEqCount++
           if (res.typeIWitness) {
             typeICount++
             shortestTypeISample = pickBetterSample(shortestTypeISample, pattern, res.typeIWitness)
@@ -630,7 +645,7 @@ export function buildAutomataEquivalenceReport (
         typeIICount,
         bothDirectionsCount,
         regexVerifiedCount,
-        liveMatcherVerifiedCount,
+        liveVerifiedNonEqCount,
         regexVsMatcherDriftCount,
         maxLeftDfaStates,
         maxRightDfaStates,
@@ -762,8 +777,8 @@ export function buildAutomataEquivalenceReport (
     soundness: {
       totalEquivalenceChecks,
       totalWitnessesVerified,
-      internalRegexMismatches: 0,
-      matcherFaithfulMismatches: 0,
+      internalRegexMismatches,
+      matcherFaithfulMismatches,
     },
   }
 }
@@ -799,7 +814,7 @@ export function renderMarkdown (report: AutomataEquivalenceReport): string {
   lines.push('')
   lines.push('## 1. Corpus Equivalence Matrix (`D_posix_norm`, `printable-ascii`)')
   lines.push('')
-  lines.push('| Layer | Option Profile | Equivalent | Non-Eq | OOF | Type I | Type II | Live-Verified | `makeRe`≠Live | Shortest Type I | Shortest Type II |')
+  lines.push('| Layer | Option Profile | Equivalent | Non-Eq | OOF | Type I | Type II | Live-Verified (Non-Eq) | `makeRe`≠Live | Shortest Type I | Shortest Type II |')
   lines.push('|---|---|---:|---:|---:|---:|---:|---:|---:|---|---|')
   for (const row of report.corpusMatrix) {
     const s1 = row.shortestTypeISample
@@ -811,9 +826,15 @@ export function renderMarkdown (report: AutomataEquivalenceReport): string {
     lines.push(
       `| \`${row.layer}\` | ${escapeMdCell(row.label)} | ${row.equivalentCount} | ${row.nonEquivalentCount} | ` +
       `${row.outOfFragmentCount} | ${row.typeICount} | ${row.typeIICount} | ` +
-      `${row.liveMatcherVerifiedCount}/${row.totalPatterns} | ${row.regexVsMatcherDriftCount} | ${s1} | ${s2} |`
+      `${row.liveVerifiedNonEqCount}/${row.nonEquivalentCount} | ${row.regexVsMatcherDriftCount} | ${s1} | ${s2} |`
     )
   }
+  lines.push('')
+  lines.push(
+    '*Note:* `Live-Verified (Non-Eq)` counts only `Non-Eq` patterns whose emitted witnesses agree with live ' +
+    '`minimatch()` / `picomatch()`. On `regex-level`, `Equivalent` rows emit zero witnesses and are not counted ' +
+    'as live-matcher agreement (many still diverge at runtime via `picomatch` `input === glob`, as shown by `matcher-faithful`).'
+  )
   lines.push('')
   lines.push('## 2. Targeted Formal Probes (Globally Shortest `≺`-Minimal Witnesses & Equivalence Proofs)')
   lines.push('')

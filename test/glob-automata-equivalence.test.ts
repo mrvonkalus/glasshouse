@@ -442,29 +442,34 @@ test('symbolic-dfa: 6,000+ seeded (regex, string) differential fuzz cross-check 
 })
 
 // ============================================================================
-// 4. 4,000+ seeded (pattern, path) matcher-faithful fuzz vs live minimatch/picomatch
+// 4. 20,000+ seeded (pattern, path) matcher-faithful fuzz vs live minimatch/picomatch
 // ============================================================================
 
-test('glob-equivalence: 4,000+ seeded matcher-faithful fuzz cross-check vs live minimatch() and picomatch() (0 mismatches)', () => {
+test('glob-equivalence: 20,000+ seeded matcher-faithful fuzz cross-check vs live minimatch() and picomatch() (0 mismatches)', () => {
   const { int, pick } = makeRand(77777)
 
   const SEG_TOKENS = [
     'a', 'b', 'ab', 'A', '*', '**', '?', '??', 'a*', '*b', '*.', '*..', '*.*', '.*',
     '?a', '?.', '*\\a', '?\\a', '[ab]', '[!a]', '[^a]', '[!a]*', '[!a]b', '[a.]b',
-    '{a,b}', '.a', '.', '..', '@(a|b)', '?(a)', '+(a)', '*(a)',
+    '{a,b}', '.a', '.', '..', '@(a|b)', '?(a)', '?(.a)', '?(.)', '+(a)', '*(a)', '*(.a)', '!(a)', '!(b)',
   ]
 
   const curatedPatterns = [
     'a', 'b', '*', '**', '?', '??', '*a', 'a*', '*.', '*..', '*.*', '.*', '*\\a', '?\\a',
     '[!a]', '[^a]', '[ab]', '[!a]*', '[!a]b', '[a.]b', '{a,b}',
     'a/**', 'a/**/', '**/b', '**/b/**', 'a/**/b', 'a/**/b/**/c', '**/a/**/.b', 'a/**/.b/**/c',
+    '**/a/b/**/c/**/d', '**/a/x/**/b/**/c', 'a/**/b/c/**/d/**/e', '**/a/b/c/**/d/**',
+    '**/a/x/z/**/b/y/**/c', '**/a/x/**/b/**/c/**/d', '{**/a/x/**/b/**/c,z}', 'a/**/{b/c,d}/**/e/**/f',
+    'a/!(b)/c', 'a/?(b)/c', 'a/*(b)/c', '**/!(a)/**', 'a/!(b)/', '/!(a)/b', 'a/?(b)/c/',
+    '?(a)/?(a)/+(a)', '!@(a|b)/*(a)/?/+(a)', '?(a)/?(b)/?(c)',
+    'a/**/?(.x)', '**/?(.a)', 'a/**/*(.b)', 'a/**/!(b)', 'a/**/?(.)', '**/?(..)', '**/.a/?(.a)', '!**/?(.a)',
     '!a', '!!a', '!*', '!(a)', '!', '#comment', '/a', 'a/', '/',
     'a/..', 'a/../b', '*b/**', '*/**/[!a]', '[!a]/[ab]',
   ]
 
   const patterns = new Set<string>(curatedPatterns)
-  while (patterns.size < 180) {
-    const segCount = 1 + int(3)
+  while (patterns.size < 220) {
+    const segCount = 1 + int(4)
     const segs: string[] = []
     for (let i = 0; i < segCount; i++) {
       segs.push(pick(SEG_TOKENS))
@@ -485,6 +490,7 @@ test('glob-equivalence: 4,000+ seeded matcher-faithful fuzz cross-check vs live 
     { noglobstar: true },
     { nobrace: true },
     { nonegate: true },
+    { optimizationLevel: 0 },
   ]
 
   const pmOptionProfiles: ReadonlyArray<Record<string, unknown>> = [
@@ -501,10 +507,11 @@ test('glob-equivalence: 4,000+ seeded matcher-faithful fuzz cross-check vs live 
 
   const basePaths = [
     '', '.', '..', '...', 'a', 'b', 'A', 'B', 'ab', 'c',
-    '.a', '.b', '..a', 'a.', 'a..', 'a.b',
-    '/', '//', '/a', 'a/', 'a//', 'a/b', 'a//b', 'a/b/',
-    'a/.b', 'a/./b', 'a/../b', 'a/b/c', 'x/a/y/.b', 'a/.b/c',
-    '\\a', 'x\\a', 'a\\a', '[!a]', '[ab]', '!(a)', '(a)', '#comment', 'a/b/c/',
+    '.a', '.b', '..a', 'a.', 'a..', 'a.b', './', '../', '.a/', '.a/.a/',
+    '/', '//', '/a', 'a/', 'a//', '//a', '//b', 'a/b', 'a//b', 'a/b/', 'a/b//', 'a//c', 'a//c/',
+    'a/.b', 'a/.b/', 'a/.x/', 'a/./', 'a/../', 'a/./b', 'a/../b', 'a/b/c', 'x/a/y/.b', 'a/.b/c',
+    'a/b/c/d', 'x/a/b/c/d', 'a/x/b/c', 'a/b/c/d/e', 'a/b/c/d/x', 'a/x/z/b/y/c', 'a/b/c/e/f',
+    'a//a/a', 'a///', '\\a', 'x\\a', 'a\\a', '[!a]', '[ab]', '!(a)', '(a)', '#comment', 'a/b/c/',
     '\n', 'a/\n',
   ]
 
@@ -544,8 +551,8 @@ test('glob-equivalence: 4,000+ seeded matcher-faithful fuzz cross-check vs live 
     }
   }
 
-  assert.ok(mmChecks >= 4000, `Expected >= 4,000 minimatch-faithful checks, ran ${mmChecks}`)
-  assert.ok(pmChecks >= 4000, `Expected >= 4,000 picomatch-faithful checks, ran ${pmChecks}`)
+  assert.ok(mmChecks >= 10000, `Expected >= 10,000 minimatch-faithful checks, ran ${mmChecks}`)
+  assert.ok(pmChecks >= 10000, `Expected >= 10,000 picomatch-faithful checks, ran ${pmChecks}`)
 })
 
 // ============================================================================
@@ -794,22 +801,7 @@ test('symbolic-dfa & glob-equivalence: tight budgets abort with structured out-o
     assert.ok(elapsed < 50, `maxDfaStates abort took ${elapsed.toFixed(1)}ms (expected < 50ms)`)
   }
 
-  // 2. maxFormulaNodes budget
-  const t1 = performance.now()
-  const pForm = parseRegex('^(?:a|b)(?:a|b)(?:a|b)(?:a|b)(?:a|b)$', '', { alphabet: alpha })
-  assert.equal(pForm.ok, true)
-  if (pForm.ok) {
-    const part = partitionMinterms(pForm.charSets, alpha)
-    const r = compileRegexToDfa(pForm, part, { maxFormulaNodes: 2 })
-    const elapsed = performance.now() - t1
-    // Either succeeds within tiny nodes or cleanly hits formula-complexity-exceeded
-    assert.ok(elapsed < 50, `maxFormulaNodes check took ${elapsed.toFixed(1)}ms (expected < 50ms)`)
-    if (!r.ok) {
-      assert.equal(r.reason, 'formula-complexity-exceeded')
-    }
-  }
-
-  // Force formula-complexity-exceeded explicitly with intersecting lookaheads
+  // 2. maxFormulaNodes budget (strictly forced via intersecting lookaheads)
   const t2 = performance.now()
   const pLa = parseRegex('^(?=.*a)(?=.*b)(?=.*c)(?=.*d).*$', '', { alphabet: alpha })
   assert.equal(pLa.ok, true)
@@ -889,13 +881,17 @@ test('glob-automata-equivalence harness: deterministic report, JSON/Markdown par
     )
   }
 
-  // Zero out-of-fragment across all 144 corpus patterns
+  // Zero out-of-fragment across all 144 corpus patterns and non-vacuous live-verified counts
   assert.equal(first.provenance.uniqueCorpusPatterns, 144)
   for (const row of first.corpusMatrix) {
     assert.equal(row.outOfFragmentCount, 0)
     assert.equal(row.regexVerifiedCount, row.totalPatterns)
     if (row.layer === 'matcher-faithful') {
-      assert.equal(row.liveMatcherVerifiedCount, row.totalPatterns)
+      assert.equal(row.liveVerifiedNonEqCount, row.nonEquivalentCount)
+    } else if (row.profileId === 'posix-strict') {
+      assert.equal(row.equivalentCount, 74)
+      assert.equal(row.nonEquivalentCount, 70)
+      assert.equal(row.liveVerifiedNonEqCount, 9)
     }
   }
 
@@ -977,9 +973,376 @@ test('glob-automata-equivalence harness: deterministic report, JSON/Markdown par
   const md = renderMarkdown(first)
   assert.ok(md.includes('# Symbolic Automata Equivalence & Globally Shortest Witness Finder (Stage 4)'))
   assert.ok(md.includes('## 1. Corpus Equivalence Matrix'))
+  assert.ok(md.includes('Live-Verified (Non-Eq)'))
+  assert.ok(md.includes('9/70'))
+  assert.ok(md.includes('PR #202'))
+  assert.ok(!md.includes('PR #215'))
   assert.ok(md.includes('## 2. Targeted Formal Probes'))
   assert.ok(md.includes('## 3. `minimatch` Internal Parity Self-Audit'))
   assert.ok(md.includes('## 4. Explicit `out-of-fragment` Guard Probes'))
   assert.ok(md.includes('internal DFA-vs-RegExp mismatches: **0**'))
   assert.ok(md.includes('matcher-faithful mismatches: **0**'))
+})
+
+// ============================================================================
+// 8. Soundness regressions for multi-globstar, slashSplit, tail priority,
+//    AST/derivative budgets, V8 named-capture/alphabet rules, and option/minterm guards
+// ============================================================================
+
+test('glob-equivalence: exact multi-globstar nonGsPartsSums modeling across D_posix_norm, D_segments, D_ascii, and full-bmp', () => {
+  const multiGlobstarCases: Array<{
+    pattern: string
+    expectedTypeII: string
+  }> = [
+    { pattern: '**/a/b/**/c/**/d', expectedTypeII: 'a/b/c/d' },
+    { pattern: '**/a/x/**/b/**/c', expectedTypeII: 'a/x/b/c' },
+    { pattern: 'a/**/b/c/**/d/**/e', expectedTypeII: 'a/b/c/d/e' },
+    { pattern: '**/a/b/c/**/d/**', expectedTypeII: 'a/b/c/d/a' },
+    { pattern: '**/a/x/z/**/b/**', expectedTypeII: 'a/x/z/b/a' },
+    { pattern: '**/a/x/z/**/b/y/**/c', expectedTypeII: 'a/x/z/b/y/c' },
+    { pattern: '**/a/x/**/b/**/c/**/d', expectedTypeII: 'a/x/b/c/d' },
+    { pattern: 'a/**/{b/c,d}/**/e/**/f', expectedTypeII: 'a/b/c/e/f' },
+  ]
+
+  for (const c of multiGlobstarCases) {
+    for (const domain of ['normalized-posix-path', 'nonempty-segments', 'unrestricted-ascii'] as const) {
+      const res = checkGlobEquivalence(c.pattern, {
+        picomatchOptions: { posix: true, strictSlashes: true },
+        layer: 'matcher-faithful',
+        domain,
+      })
+      assert.equal(res.status, 'non-equivalent', `Expected non-equivalent for ${c.pattern} on ${domain}`)
+      assert.ok(res.typeIIWitness !== null, `Expected Type II witness for ${c.pattern} on ${domain}`)
+      if (domain !== 'unrestricted-ascii') {
+        assert.equal(res.typeIIWitness.witness, c.expectedTypeII)
+      }
+      assert.equal(minimatch(c.expectedTypeII, c.pattern, { platform: 'linux' }), false)
+      assert.equal(picomatch(c.pattern, { posix: true, strictSlashes: true })(c.expectedTypeII), true)
+    }
+  }
+
+  // full-bmp must also find Type II witness "a/x/b/c" (never false typeIIWitness: null)
+  const bmpMulti = checkGlobEquivalence('**/a/x/**/b/**/c', {
+    picomatchOptions: { posix: true, strictSlashes: true },
+    layer: 'matcher-faithful',
+    domain: 'normalized-posix-path',
+    alphabetProfile: 'full-bmp',
+  })
+  assert.equal(bmpMulti.status, 'non-equivalent')
+  assert.equal(bmpMulti.typeIIWitness?.witness, 'a/x/b/c')
+
+  // Brace expansion, negated multi-globstar, and trailing-slash multi-globstar
+  const braceRes = checkGlobEquivalence('{**/a/x/**/b/**/c,z}', {
+    picomatchOptions: { posix: true, strictSlashes: true },
+    layer: 'matcher-faithful',
+    domain: 'normalized-posix-path',
+  })
+  assert.equal(braceRes.status, 'non-equivalent')
+
+  const negRes = checkGlobEquivalence('!**/a/x/**/b/**/c', {
+    picomatchOptions: { posix: true, strictSlashes: true },
+    layer: 'matcher-faithful',
+    domain: 'normalized-posix-path',
+  })
+  assert.equal(negRes.status, 'non-equivalent')
+  assert.equal(negRes.typeIWitness?.witness, 'a/x/b/c')
+
+  const trailSlashRes = checkGlobEquivalence('**/a/x/**/b/**/c/', {
+    picomatchOptions: { posix: true, strictSlashes: true },
+    layer: 'matcher-faithful',
+    domain: 'unrestricted-ascii',
+  })
+  assert.equal(trailSlashRes.status, 'non-equivalent')
+  assert.equal(trailSlashRes.typeIIWitness?.witness, 'a/x/b/c/')
+
+  // minimatch-self-audit global minimality: len 7 "a/x/b/c", never len 10 "a/x/.a/b/c", and zero crashes
+  const saShort = checkGlobEquivalence('**/a/x/**/b/**/c', {
+    layer: 'minimatch-self-audit',
+    domain: 'normalized-posix-path',
+  })
+  assert.equal(saShort.status, 'non-equivalent')
+  assert.equal(saShort.typeIIWitness?.witness, 'a/x/b/c')
+  assert.equal(saShort.typeIIWitness?.length, 7)
+
+  const saDeep = checkGlobEquivalence('**/a/b/c/**/d/**/e', {
+    layer: 'minimatch-self-audit',
+    domain: 'normalized-posix-path',
+  })
+  assert.equal(saDeep.status, 'non-equivalent')
+  assert.equal(saDeep.typeIIWitness?.witness, 'a/b/c/d/e')
+})
+
+test('glob-equivalence: slashSplit interior non-empty segment invariant & greedy #matchGlobstar tail-first priority on D_ascii', () => {
+  // Finding 2: slashSplit `/\/+/` never emits empty interior segments
+  const slashSplitPatterns = [
+    'a/!(b)/c', 'a/?(b)/c', 'a/*(b)/c', '**/!(a)/**', 'a/!(b)/', '/!(a)/b',
+    'a/?(b)/c/', '?(a)/?(a)/+(a)', '!@(a|b)/*(a)/?/+(a)', 'a/?(x)/b', 'a/!(x)/',
+    '/!(x)/', 'a/**/!(x)/b', '?(a)/?(b)/?(c)', '/',
+  ]
+  const slashProbeInputs = ['', '/', '//', 'a//c', 'a//b', 'a//', '//b', '//a', 'a//a/a', 'a//c/', 'a///']
+
+  for (const pat of slashSplitPatterns) {
+    const comp = compileMinimatchFaithful(pat, {})
+    assert.equal(comp.ok, true, `compileMinimatchFaithful failed on ${pat}`)
+    if (comp.ok) {
+      for (const inp of slashProbeInputs) {
+        assert.equal(
+          dfaAccepts(comp.dfa, comp.partition, inp),
+          minimatch(inp, pat, { platform: 'linux' }),
+          `slashSplit mismatch on pattern=${JSON.stringify(pat)} input=${JSON.stringify(inp)}`
+        )
+      }
+    }
+    for (const layer of ['matcher-faithful', 'minimatch-self-audit'] as const) {
+      const res = checkGlobEquivalence(pat, {
+        picomatchOptions: { posix: true, strictSlashes: true },
+        layer,
+        domain: 'unrestricted-ascii',
+      })
+      assert.ok(res.status === 'equivalent' || res.status === 'non-equivalent')
+    }
+  }
+  // Empty pattern "" on compileMinimatchFaithful accepts ONLY ""
+  const emptyComp = compileMinimatchFaithful('', {})
+  assert.equal(emptyComp.ok, true)
+  if (emptyComp.ok) {
+    assert.equal(dfaAccepts(emptyComp.dfa, emptyComp.partition, ''), true)
+    assert.equal(dfaAccepts(emptyComp.dfa, emptyComp.partition, '/'), false)
+  }
+
+  // Finding 3: greedy #matchGlobstar tail-first priority before trailing-/ fallback
+  const greedyTailCases: Array<{
+    pattern: string
+    mmOpts: Record<string, unknown>
+    mustReject: readonly string[]
+  }> = [
+    { pattern: 'a/**/?(.x)', mmOpts: {}, mustReject: ['a/.x/'] },
+    { pattern: 'a/**/?(.b)', mmOpts: {}, mustReject: ['a/.b/'] },
+    { pattern: '**/?(.a)', mmOpts: {}, mustReject: ['.a/'] },
+    { pattern: 'a/**/*(.b)', mmOpts: {}, mustReject: ['a/.b/'] },
+    { pattern: 'a/**/!(b)', mmOpts: { dot: true }, mustReject: ['a/./', 'a/../'] },
+    { pattern: 'a/**/!(.x)', mmOpts: { dot: true }, mustReject: ['a/./', 'a/../'] },
+    { pattern: 'a/**/?(.)', mmOpts: { dot: true }, mustReject: ['a/./'] },
+    { pattern: '**/?(..)', mmOpts: { dot: true }, mustReject: ['../'] },
+    { pattern: '**/.a/?(.a)', mmOpts: {}, mustReject: ['.a/.a/'] },
+    { pattern: '!**/?(.a)', mmOpts: {}, mustReject: [] },
+  ]
+
+  for (const tc of greedyTailCases) {
+    const comp = compileMinimatchFaithful(tc.pattern, tc.mmOpts)
+    assert.equal(comp.ok, true, `compileMinimatchFaithful failed on ${tc.pattern}`)
+    if (comp.ok) {
+      for (const s of [...tc.mustReject, '', '/', '.a', '.a/', 'a/.x', 'a/.x/', 'a/./', 'a/../', './', '../', '.a/.a/']) {
+        const live = minimatch(s, tc.pattern, { platform: 'linux', ...tc.mmOpts } as MinimatchOptions)
+        assert.equal(
+          dfaAccepts(comp.dfa, comp.partition, s),
+          live,
+          `Greedy tail mismatch on ${tc.pattern} (${JSON.stringify(tc.mmOpts)}) input=${JSON.stringify(s)}`
+        )
+      }
+      for (const s of tc.mustReject) {
+        assert.equal(dfaAccepts(comp.dfa, comp.partition, s), false)
+      }
+    }
+    for (const layer of ['matcher-faithful', 'minimatch-self-audit'] as const) {
+      const res = checkGlobEquivalence(tc.pattern, {
+        minimatchOptions: tc.mmOpts,
+        picomatchOptions: tc.mmOpts,
+        layer,
+        domain: 'unrestricted-ascii',
+      })
+      assert.ok(res.status === 'equivalent' || res.status === 'non-equivalent')
+    }
+  }
+})
+
+test('regex-ast & symbolic-dfa: AST/DAG explosion budgets, derivSeq memoization, V8 named-capture/alphabet rules, option & minterm guards', () => {
+  // Finding 4: Cumulative maxAstNodes budget + DAG memoization abort in < 50ms
+  const dag24 = Array.from({ length: 24 }).reduce<string>((acc) => `(?:${acc}{2}|b)`, 'a')
+  const plusDag24 = Array.from({ length: 24 }).reduce<string>((acc) => `(?:${acc}+|b)`, 'a')
+  for (const pat of ['((((a){64}){64}){64}){64}', '(((((a){64}){64}){64}){64}){64}', dag24, plusDag24]) {
+    const t0 = performance.now()
+    const r = parseRegex(pat, '')
+    const elapsed = performance.now() - t0
+    assert.equal(r.ok, false)
+    assert.equal(r.reason, 'quantifier-bound-exceeded')
+    assert.ok(elapsed < 50, `AST explosion abort took ${elapsed.toFixed(1)}ms (expected < 50ms)`)
+  }
+
+  // Finding 5: derivSeq memoization & maxDerivativeSteps budget (< 50ms)
+  for (const pat of ['^(?:^|){22}z$', '^(?:^|){64}z$']) {
+    const t0 = performance.now()
+    const p = parseRegex(pat, '')
+    assert.equal(p.ok, true)
+    if (p.ok) {
+      const part = partitionMinterms(p.charSets, p.alphabet)
+      const c = compileRegexToDfa(p, part)
+      const elapsed = performance.now() - t0
+      assert.equal(c.ok, true)
+      assert.ok(elapsed < 50, `${pat} compiled in ${elapsed.toFixed(1)}ms (expected < 50ms)`)
+      if (c.ok) {
+        assert.equal(dfaAccepts(c.dfa, part, 'z'), true)
+        assert.equal(dfaAccepts(c.dfa, part, ''), false)
+        assert.equal(dfaAccepts(c.dfa, part, 'az'), false)
+      }
+    }
+  }
+  for (const pat of ['^((?=.a)|(?=.b)){20}z$', '^((?=.*a)|(?=.*b)){20}z$']) {
+    const t0 = performance.now()
+    const p = parseRegex(pat, '')
+    assert.equal(p.ok, true)
+    if (p.ok) {
+      const part = partitionMinterms(p.charSets, p.alphabet)
+      const c = compileRegexToDfa(p, part, { maxDfaStates: 64, maxFormulaNodes: 32 })
+      const elapsed = performance.now() - t0
+      assert.equal(c.ok, false)
+      assert.equal(c.reason, 'formula-complexity-exceeded')
+      assert.ok(elapsed < 50, `${pat} abort took ${elapsed.toFixed(1)}ms (expected < 50ms)`)
+    }
+  }
+  // Explicit maxDerivativeSteps budget guard
+  const stepParsed = parseRegex('^(?:a|b)*a(?:a|b){6}$', '')
+  assert.equal(stepParsed.ok, true)
+  if (stepParsed.ok) {
+    const part = partitionMinterms(stepParsed.charSets, stepParsed.alphabet)
+    const c = compileRegexToDfa(stepParsed, part, { maxDerivativeSteps: 10 })
+    assert.equal(c.ok, false)
+    assert.equal(c.reason, 'formula-complexity-exceeded')
+  }
+
+  // Finding 6: V8-invalid duplicate named captures and bare \k / [\k] when named groups exist
+  const invalidNamedCases = [
+    '(?<a>x)(?<a>y)',
+    '(?<a>x)|(?<a>y)',
+    '(?<a>(?:(?<a>y)))',
+    '(?<a>x)\\k',
+    '\\k(?<a>x)',
+    '(?<a>x)\\kfoo',
+    '(?<a>x)[\\k]',
+    '(?<a>x)[\\k<a>]',
+  ]
+  for (const pat of invalidNamedCases) {
+    const r = parseRegex(pat, '')
+    assert.equal(r.ok, false, `Expected V8-invalid ${pat} to fail parsing`)
+    assert.equal(r.reason, 'parse-error')
+  }
+  // Valid bare \k / [\k] with NO named capture groups still matches V8
+  for (const pat of ['^\\k$', '^[\\k]$', '^\\kfoo$']) {
+    const re = new RegExp(pat)
+    const p = parseRegex(pat, '')
+    assert.equal(p.ok, true, `Expected valid ${pat} to parse cleanly`)
+    if (p.ok) {
+      const part = partitionMinterms(p.charSets, p.alphabet)
+      const c = compileRegexToDfa(p, part)
+      assert.equal(c.ok, true)
+      if (c.ok) {
+        for (const s of ['k', 'kfoo', '\\k', 'a']) {
+          assert.equal(dfaAccepts(c.dfa, part, s), re.test(s))
+        }
+      }
+    }
+  }
+
+  // Finding 7: Unnormalized custom options.alphabet normalization & clean empty rejection
+  const unsortedAlpha = parseRegex('^A$', '', { alphabet: [[0x61, 0x7a], [0x41, 0x5a]] })
+  assert.equal(unsortedAlpha.ok, true)
+  if (unsortedAlpha.ok) {
+    const part = partitionMinterms(unsortedAlpha.charSets, unsortedAlpha.alphabet)
+    const c = compileRegexToDfa(unsortedAlpha, part)
+    assert.equal(c.ok, true)
+    if (c.ok) {
+      assert.equal(dfaAccepts(c.dfa, part, 'A'), true)
+      assert.equal(dfaAccepts(c.dfa, part, 'a'), false)
+    }
+  }
+  for (const badAlpha of [[], [[0x65, 0x61]] as [number, number][]]) {
+    const r = parseRegex('^a$', '', { alphabet: badAlpha })
+    assert.equal(r.ok, false)
+    assert.equal(r.reason, 'parse-error')
+  }
+
+  // Finding 8: Strict optimizationLevel validation (reject coercion bypass '2', '1', 1.5, -1)
+  for (const badLevel of ['2', '1', 2, -1, 1.5, true]) {
+    const r = checkGlobEquivalence('a/b/../c', {
+      minimatchOptions: { optimizationLevel: badLevel },
+      layer: 'matcher-faithful',
+      domain: 'unrestricted-ascii',
+    })
+    assert.equal(r.status, 'out-of-fragment')
+    assert.equal(r.reason, 'unsupported-option')
+  }
+  for (const goodLevel of [0, 1]) {
+    const r = checkGlobEquivalence('a/b/../c', {
+      minimatchOptions: { optimizationLevel: goodLevel },
+      layer: 'matcher-faithful',
+      domain: 'normalized-posix-path',
+    })
+    assert.ok(r.status === 'equivalent' || r.status === 'non-equivalent')
+  }
+
+  // Finding 8: Defensive singleton-minterm congruence assertions in dfaLiteral & buildDomainDfa
+  const coarsePart = partitionMinterms([], PRINTABLE_ASCII_CHARSET)
+  assert.throws(() => dfaLiteral(coarsePart, 'a'), /not congruent/)
+  assert.throws(() => buildDomainDfa('nonempty-segments', coarsePart), /not congruent/)
+  const slashOnlyPart = partitionMinterms([singleChar(0x2f)], PRINTABLE_ASCII_CHARSET)
+  assert.doesNotThrow(() => buildDomainDfa('nonempty-segments', slashOnlyPart))
+  assert.throws(() => buildDomainDfa('normalized-posix-path', slashOnlyPart), /not congruent/)
+})
+
+test('glob-equivalence: randomized multi-globstar & D_ascii equivalence fuzzing (0 crashes, 0 false equivalences)', () => {
+  const { int, pick } = makeRand(20261207)
+  const testPaths = [
+    '', '/', '//', '.', '..', './', '../', '.a', '.a/', '.a/.a/', 'a', 'a/', 'a//',
+    'a/b', 'a//b', 'a/b/', 'a/b/c', 'a/x/b/c', 'a/x/b/c/', 'a/x/a/b/c', 'a/x/y/b/c',
+    'a/b/c/d', 'a/b/c/d/', 'a/b/c/d/e', 'a/b/c/x/d/e', 'a/.a/b/c', 'a/./', 'a/../',
+  ]
+
+  let checked = 0
+  let eqVerified = 0
+  for (let i = 0; i < 90; i++) {
+    let pat: string
+    if (i % 3 === 0) {
+      const l0 = 1 + int(3)
+      const l1 = 1 + int(2)
+      const c0 = Array.from({ length: l0 }, () => pick(['a', 'b', 'x', '?(a)'])).join('/')
+      const c1 = Array.from({ length: l1 }, () => pick(['b', 'c', '!(a)'])).join('/')
+      const tail = int(3) < 2 ? pick(['c', 'd', '?(.a)', '!(b)']) : ''
+      pat = `${int(2) === 0 ? 'a/' : ''}**/${c0}/**/${c1}/**${tail ? `/${tail}` : ''}`
+    } else if (i % 3 === 1) {
+      pat = `${int(2) === 0 ? `${pick(['a', '?(a)', '!(a)'])}/` : ''}**/${pick(['?(.a)', '*(.a)', '!(b)', 'a/?(.b)', '.a/?(.a)', '?(.)'])}`
+    } else {
+      pat = [pick(['a', '?(a)', '!(a)', '']), pick(['?(b)', '*(b)', '!(b)', 'b']), pick(['c', '!(c)', ''])].join('/')
+    }
+    const dot = int(3) === 0
+    const domain = pick(['normalized-posix-path', 'nonempty-segments', 'unrestricted-ascii'] as const)
+    const layer = i % 2 === 0 ? 'matcher-faithful' : 'minimatch-self-audit'
+    const mmOpts = dot ? { dot: true } : {}
+    const pmOpts = dot ? { dot: true, posix: true, strictSlashes: true } : { posix: true, strictSlashes: true }
+
+    const res = checkGlobEquivalence(pat, {
+      minimatchOptions: mmOpts,
+      picomatchOptions: pmOpts,
+      layer,
+      domain,
+    })
+    assert.ok(res.status === 'equivalent' || res.status === 'non-equivalent')
+    checked++
+
+    if (res.status === 'equivalent') {
+      eqVerified++
+      const pmFn = layer === 'matcher-faithful' ? picomatch(pat, pmOpts) : null
+      const mmRe = layer === 'minimatch-self-audit' ? (minimatch.makeRe(pat, { platform: 'linux', ...mmOpts } as MinimatchOptions) as RegExp) : null
+      for (const s of testPaths) {
+        if (domain !== 'unrestricted-ascii') {
+          if (s.length === 0 || s.startsWith('/') || s.endsWith('/') || s.includes('//')) continue
+          if (domain === 'normalized-posix-path' && s.split('/').some((seg) => seg === '.' || seg === '..')) continue
+        }
+        const lv = minimatch(s, pat, { platform: 'linux', ...mmOpts } as MinimatchOptions)
+        const rv = layer === 'matcher-faithful' ? pmFn!(s) : mmRe!.test(s)
+        assert.equal(lv, rv, `False equivalence on pat=${pat} domain=${domain} layer=${layer} path=${JSON.stringify(s)}`)
+      }
+    }
+  }
+  assert.equal(checked, 90)
+  assert.ok(eqVerified >= 1, 'Expected randomized fuzzing to validate at least one equivalent claim')
 })

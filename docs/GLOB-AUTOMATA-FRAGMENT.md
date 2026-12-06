@@ -42,16 +42,21 @@ states rather than rejecting lookaheads.
   universal `[^]` (matches any `c ∈ Σ`), `\b` (backspace inside `[...]`), and
   ECMAScript shorthands `\d`, `\D`, `\w`, `\W`, `\s`, `\S`.
 - **Combinators:** Concatenation, alternation `|`, capturing `(...)`, named
-  capturing `(?<name>...)`, non-capturing `(?:...)`, greedy and lazy quantifiers
-  `*`, `+`, `?`, `{n}`, `{n,}`, `{n,m}`, `*?`, `+?`, `??`, `{n,}?`, `{n,m}?`
-  (up to `maxQuantifierExpansion = 64`).
+  capturing `(?<name>...)` (V8-faithful validation rejecting duplicate group
+  names and bare `\k`/`[\k]` when named groups exist), non-capturing `(?:...)`,
+  greedy and lazy quantifiers `*`, `+`, `?`, `{n}`, `{n,}`, `{n,m}`, `*?`,
+  `+?`, `??`, `{n,}?`, `{n,m}?` (up to `maxQuantifierExpansion = 64` per
+  quantifier and cumulative `maxAstNodes = 2048` across nested expansions, with
+  DAG memoization in AST traversal, node interning, and nullability evaluation).
 - **Assertions:** Top-level and nested `^` (start of string) and `$` (end of
   string), positive lookahead `(?=R)` and negative lookahead `(?!R)` anywhere
   (including inside Kleene star `*`, handled via call-stack-scoped cycle guards
-  for nullable star bodies).
+  for nullable star bodies and memoized `derivSeq` evaluation).
 - **Anchoring fidelity:** Unanchored regex ends are wrapped in `Σ*` (over the
-  full selected alphabet `Σ`, including line terminators) so
-  `L(DFA) = { s ∈ Σ* | re.test(s) }`.
+  full normalized alphabet `Σ`, including line terminators) so
+  `L(DFA) = { s ∈ Σ* | re.test(s) }`. Custom `options.alphabet` inputs are
+  normalized via `normalizeIntervals()` and rejected cleanly (`parse-error`) if
+  empty.
 - **Flags:** Subset of `{'i', 's'}`. Under `/i`, positive character sets are
   ASCII `[A-Za-z]` case-folded **before** `[^...]` complementation, matching
   ECMAScript `Canonicalize` semantics identically on ASCII alphabets.
@@ -70,11 +75,11 @@ approximate; they return structured `{ status: 'out-of-fragment', side, reason, 
 | `unsupported-unicode-property` | `\p{...}` or `\P{...}` (e.g., `minimatch.makeRe('[[:alpha:]]')` emitting `[\p{L}\p{Nl}]/u`) |
 | `unsupported-word-boundary` | `\b` or `\B` outside `[...]` |
 | `unsupported-inline-modifier` | ES2025 inline modifier group `(?ims-ims:...)` |
-| `unsupported-option` | Non-modeled matcher options (minimatch: `matchBase`, `flipNegate`, `partial`, `windowsPathsNoEscape`, `platform: 'win32'`, `preserveMultipleSlashes`, `optimizationLevel >= 2`, etc.; picomatch: `windows`, `format`, `ignore`, `capture`, `matchBase`, `basename`, `contains`, callbacks) |
-| `quantifier-bound-exceeded` | `{n}`, `{n,}`, or `{n,m}` exceeding `maxQuantifierExpansion` (default `64`) |
-| `parse-error` | Malformed regex syntax (unclosed `[`/`(`, inverted range `[z-a]`, stacked quantifier, unknown/duplicate flag) |
-| `state-limit-exceeded` | Determinization exceeds `maxDfaStates` (default `2048`) or product BFS exceeds `maxProductStates` (default `8192`) |
-| `formula-complexity-exceeded` | Derivative formula AST size exceeds `maxFormulaNodes` (default `256`) |
+| `unsupported-option` | Non-modeled matcher options (minimatch: `matchBase`, `flipNegate`, `partial`, `windowsPathsNoEscape`, `platform: 'win32'`, `preserveMultipleSlashes`, any `optimizationLevel` not strictly equal to `0` or `1`, etc.; picomatch: `windows`, `format`, `ignore`, `capture`, `matchBase`, `basename`, `contains`, callbacks) |
+| `quantifier-bound-exceeded` | `{n}`, `{n,}`, or `{n,m}` exceeding `maxQuantifierExpansion` (default `64`), or nested quantifier/DAG expansion exceeding `maxAstNodes` (default `2048`) |
+| `parse-error` | Malformed or V8-invalid regex syntax (unclosed `[`/`(`, inverted range `[z-a]`, stacked quantifier, duplicate named capture group, bare `\k`/`[\k]` with named groups, unknown/duplicate flag, or empty custom `options.alphabet`) |
+| `state-limit-exceeded` | Determinization exceeds `maxDfaStates` (default `2048`), `minimatch` `maxGlobstarRecursion` (`200`) is reached, or product BFS exceeds `maxProductStates` (default `8192`) |
+| `formula-complexity-exceeded` | Derivative formula AST size exceeds `maxFormulaNodes` (default `256`), compiled sequence exceeds `NodeInterner` limit, or derivative evaluation exceeds `maxDerivativeSteps` (default `50,000`) |
 
 ---
 
@@ -89,9 +94,11 @@ approximate; they return structured `{ status: 'out-of-fragment', side, reason, 
 
 `partitionMinterms(charSets, Σ)` merges elementary intervals with identical
 membership bitvectors across AST A, AST B, and Domain DFA D into minimal
-equivalence classes `M_0, …, M_{m-1}` (lossless congruence). Each minterm `M_j`
-is assigned canonical representative `rep(M_j) = min_≺(M_j)` under strict total
-order `≺`:
+equivalence classes `M_0, …, M_{m-1}` (lossless congruence). Direct library
+helpers (`dfaLiteral`, `buildDomainDfa`) assert singleton-minterm congruence for
+literal code units, `'/'`, and `'.'` so non-congruent caller partitions fail
+fast rather than silently over-approximating. Each minterm `M_j` is assigned
+canonical representative `rep(M_j) = min_≺(M_j)` under strict total order `≺`:
 
 1. `'a'..'z'` (`0x61..0x7A`)
 2. `'0'..'9'` (`0x30..0x39`)
@@ -122,22 +129,43 @@ BFS in minterm index order guarantees that the first discovered state in
 Because `minimatch.makeRe()` diverges from runtime `minimatch()` (acknowledged
 in `minimatch` source and upstream issues `#124`, `#188`, `#268`) and
 `picomatch.makeRe()` diverges from runtime `picomatch()` on `input === ""` and
-`input === glob` (`lib/picomatch.js:133,139`, upstream `picomatch#71`),
-equivalence is evaluated on two explicit layers plus an internal self-audit:
+`input === glob` (`lib/picomatch.js:133,139`, upstream `picomatch#71` / open
+`PR #219`, distinct from `lib/parse.js`'s per-segment `(?:\[ab\]|[ab])` regex
+compilation), equivalence is evaluated on two explicit layers plus an internal
+self-audit:
 
 1. **`regex-level`:** Compares `minimatch.makeRe(p, opts)` vs
    `picomatch.makeRe(p, opts)` directly on `D`. Answers whether the compiled
    regular expressions denote the same language on `D`.
 2. **`matcher-faithful`:**
-   - **minimatch:** Compiles `new Minimatch(p, opts).set` directly at segment
-     level over `/+` separators (`slashSplit`), reconstructing `minimatch`'s
-     five own-property `fastTest` overrides (`starRE`, `starDotExtRE`,
-     `qmarksRE`, `starDotStarRE`, `dotStarRE`), modeling exact single- and
-     multi-`GLOBSTAR` dot-aware segment skipping (including `minimatch@10.2.6`
-     `#matchGlobStarBodySections` tail dot checks and trailing-`/` affordance),
-     unioned across brace-expanded rows and complemented when `mm.negate`.
-   - **picomatch:** Compiles `(L(picomatch.makeRe(p, opts)) ∪ {p}) \ {""}`,
-     matching `lib/picomatch.js:133-155` verbatim.
+   - **minimatch (`minimatch@10.2.6`):** Compiles `new Minimatch(p, opts).set`
+     directly at segment level, faithfully mirroring `minimatch@10.2.6` runtime
+     semantics across all 3 domains (`D_posix_norm`, `D_segments`, `D_ascii`):
+     - **`slashSplit` (`/\/+/`) invariant (`index.js:1053`):** Only `file[0]`
+       and `file[file.length - 1]` may be `""`; every interior segment (between
+       two `/+` separators) and every interior globstar-skipped segment is
+       intersected with `(Σ \ {'/'})+` so nullable extglobs (`?(...)`, `*(...)`,
+       `!(...)`) never split `"//"`.
+     - **Own-property `fastTest` overrides (`index.js:900-943`):** Exact
+       reconstruction of all five overrides (`starRE`, `starDotExtRE`,
+       `qmarksRE`, `starDotStarRE`, `dotStarRE`).
+     - **Greedy `#matchGlobstar` tail-first priority (`index.js:701-724`):**
+       When a globstar row has a non-empty `tail`, matching `tail` directly at
+       `file.length - tail.length` takes priority; the trailing-`/` fallback
+       (`tailStart--`) is gated via exact `dfaDifference` so it applies only
+       when the direct match against the trailing `""` segment fails.
+     - **Multi-`GLOBSTAR` `#matchGlobStarBodySections` (`index.js:752-825`):**
+       Models exact dot-segment checks (including tail segments at
+       `index.js:791`), `maxGlobstarRecursion` guard, and `minimatch@10.2.6`'s
+       exact reversed `nonGsPartsSums` segment-count lower bound (via regular
+       `dfaAtLeastSlashRuns` intersection whenever
+       `nonGsPartsSums[k - 1 - c] > trueSuffixSum[c]`), ensuring even asymmetric
+       `>= 3`-globstar patterns (e.g., `**/a/b/**/c/**/d`) are modeled faithfully
+       without false equivalence proofs.
+     - Unioned across brace-expanded rows and complemented when `mm.negate`.
+   - **picomatch (`picomatch@4.0.5`):** Compiles
+     `(L(picomatch.makeRe(p, opts)) ∪ {p}) \ {""}`, matching
+     `lib/picomatch.js:133-155` verbatim.
 3. **`minimatch-self-audit`:** Compares `DFA(Minimatch.set)` (left) vs
    `DFA(minimatch.makeRe)` (right) on `D` to formally prove or produce shortest
    witnesses for `minimatch`'s internal `makeRe`-vs-`match()` divergences.
@@ -151,7 +179,11 @@ equivalence is evaluated on two explicit layers plus an internal self-audit:
   invariant — throws on any disagreement) and live JS `minimatch()` /
   `picomatch()` (hard invariant on `matcher-faithful` and
   `minimatch-self-audit`; recorded as `liveMatcherVerified` and
-  `regexVsMatcherDrift` on `regex-level`).
+  `regexVsMatcherDrift` on `regex-level`). Harness soundness counters
+  (`internalRegexMismatches`, `matcherFaithfulMismatches`) are explicitly
+  derived across all evaluated results, and corpus `Live-Verified (Non-Eq)`
+  counts tally only non-equivalent rows so 0-witness `equivalent` rows on
+  `regex-level` are never vacuously reported as live-matcher agreement.
 - **What `status: 'equivalent'` proves:** Exact language equality
   `L(A) ∩ D = L(B) ∩ D` across **all infinitely many strings** in the selected
   domain `D` over alphabet `Σ`, for the pinned matcher versions and option set.
@@ -160,7 +192,8 @@ equivalence is evaluated on two explicit layers plus an internal self-audit:
   or line terminators unless `includeLineTerminators: true`), paths outside `D`
   (e.g., trailing slashes or `.`/`..` when `D = D_posix_norm`), unmodeled
   matcher options, or different package versions.
-- **Budget soundness:** If `maxProductStates` is reached before both witness
-  directions are exhaustively decided, the engine returns `out-of-fragment`
-  (`state-limit-exceeded`) rather than returning `null` for an unexhausted
-  difference language.
+- **Budget soundness:** If `maxAstNodes`, `maxDfaStates`, `maxFormulaNodes`,
+  `maxDerivativeSteps`, or `maxProductStates` is reached before both witness
+  directions are exhaustively decided, the engine aborts cleanly with a
+  structured `out-of-fragment` reason rather than hanging, exhausting heap, or
+  returning `null` for an unexhausted difference language.

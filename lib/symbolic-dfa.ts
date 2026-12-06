@@ -27,6 +27,7 @@ export type SymbolicDfa = {
 export type DfaBudget = {
   readonly maxDfaStates?: number
   readonly maxFormulaNodes?: number
+  readonly maxDerivativeSteps?: number
 }
 
 export type DfaCompileResult =
@@ -53,6 +54,7 @@ export type DomainName =
 
 export const DEFAULT_MAX_DFA_STATES = 2048
 export const DEFAULT_MAX_FORMULA_NODES = 256
+export const DEFAULT_MAX_DERIVATIVE_STEPS = 50_000
 
 const SLASH_CHARSET: CharSet = singleChar(0x2f)
 const DOT_CHARSET: CharSet = singleChar(0x2e)
@@ -90,10 +92,13 @@ class NodeInterner {
   ]
 
   private readonly internMap = new Map<string, number>()
+  private readonly astCache = new Map<RegexAstNode, number>()
   private readonly partition: MintermPartition
+  private readonly maxSeqLength: number
 
-  constructor (partition: MintermPartition) {
+  constructor (partition: MintermPartition, maxSeqLength: number) {
     this.partition = partition
+    this.maxSeqLength = maxSeqLength
   }
 
   private intern (key: string, node: CompiledNode): number {
@@ -108,6 +113,16 @@ class NodeInterner {
   }
 
   compile (ast: RegexAstNode): number {
+    const cached = this.astCache.get(ast)
+    if (cached !== undefined) {
+      return cached
+    }
+    const id = this.compileUncached(ast)
+    this.astCache.set(ast, id)
+    return id
+  }
+
+  private compileUncached (ast: RegexAstNode): number {
     switch (ast.kind) {
       case 'empty':
         return NODE_EMPTY
@@ -141,8 +156,20 @@ class NodeInterner {
           if (cid === NODE_EPSILON) continue
           const cnode = this.nodes[cid]
           if (cnode.kind === 'seq') {
+            if (flat.length + cnode.items.length > this.maxSeqLength) {
+              throw new BudgetExceededError(
+                'formula-complexity-exceeded',
+                `Compiled sequence length exceeds limit ${this.maxSeqLength}`
+              )
+            }
             for (const sub of cnode.items) flat.push(sub)
           } else {
+            if (flat.length + 1 > this.maxSeqLength) {
+              throw new BudgetExceededError(
+                'formula-complexity-exceeded',
+                `Compiled sequence length exceeds limit ${this.maxSeqLength}`
+              )
+            }
             flat.push(cid)
           }
         }
@@ -537,13 +564,33 @@ class FormulaManager {
 class DerivativeEngine {
   private readonly nodes: readonly CompiledNode[]
   private readonly fm: FormulaManager
+  private readonly maxDerivativeSteps: number
+  private derivativeSteps = 0
   private readonly nullCacheTrue = new Map<number, boolean>()
   private readonly nullCacheFalse = new Map<number, boolean>()
+  private readonly nullNodeCacheTrue = new Map<number, boolean>()
+  private readonly nullNodeCacheFalse = new Map<number, boolean>()
   private readonly derivCache = new Map<string, number>()
+  private readonly derivSeqCache = new Map<string, number>()
 
-  constructor (nodes: readonly CompiledNode[], fm: FormulaManager) {
+  constructor (
+    nodes: readonly CompiledNode[],
+    fm: FormulaManager,
+    maxDerivativeSteps: number
+  ) {
     this.nodes = nodes
     this.fm = fm
+    this.maxDerivativeSteps = maxDerivativeSteps
+  }
+
+  private chargeStep (): void {
+    this.derivativeSteps++
+    if (this.derivativeSteps > this.maxDerivativeSteps) {
+      throw new BudgetExceededError(
+        'formula-complexity-exceeded',
+        `Derivative evaluation exceeded maxDerivativeSteps=${this.maxDerivativeSteps}`
+      )
+    }
   }
 
   nullableEnd (fid: number, atStart: boolean): boolean {
@@ -579,28 +626,43 @@ class DerivativeEngine {
   }
 
   private nullableNode (nodeId: number, atStart: boolean): boolean {
+    const cache = atStart ? this.nullNodeCacheTrue : this.nullNodeCacheFalse
+    const cached = cache.get(nodeId)
+    if (cached !== undefined) {
+      return cached
+    }
     const node = this.nodes[nodeId]
+    let res: boolean
     switch (node.kind) {
       case 'empty':
       case 'charset':
       case 'sigma-char':
-        return false
+        res = false
+        break
       case 'epsilon':
       case 'sigma-star':
       case 'star':
       case 'end-anchor':
-        return true
+        res = true
+        break
       case 'start-anchor':
-        return atStart
+        res = atStart
+        break
       case 'seq':
-        return this.nullableSeq(node.items, 0, atStart)
+        res = this.nullableSeq(node.items, 0, atStart)
+        break
       case 'alt':
-        return node.branches.some((b) => this.nullableNode(b, atStart))
+        res = node.branches.some((b) => this.nullableNode(b, atStart))
+        break
       case 'pos-lookahead':
-        return this.nullableNode(node.inner, atStart)
+        res = this.nullableNode(node.inner, atStart)
+        break
       case 'neg-lookahead':
-        return !this.nullableNode(node.inner, atStart)
+        res = !this.nullableNode(node.inner, atStart)
+        break
     }
+    cache.set(nodeId, res)
+    return res
   }
 
   private nullableSeq (items: readonly number[], index: number, atStart: boolean): boolean {
@@ -629,6 +691,7 @@ class DerivativeEngine {
     atStart: boolean,
     visitedStars: Set<string>
   ): number {
+    this.chargeStep()
     const f = this.fm.formulas[fid]
     switch (f.kind) {
       case 'false':
@@ -666,9 +729,32 @@ class DerivativeEngine {
     atStart: boolean,
     visitedStars: Set<string>
   ): number {
+    this.chargeStep()
     if (items.length === 0) {
       return FORMULA_FALSE
     }
+    let cacheKey: string | null = null
+    if (visitedStars.size === 0) {
+      cacheKey = `${minterm}:${atStart ? 1 : 0}:${items.join(',')}`
+      const cached = this.derivSeqCache.get(cacheKey)
+      if (cached !== undefined) {
+        return cached
+      }
+    }
+
+    const res = this.derivSeqUncached(items, minterm, atStart, visitedStars)
+    if (cacheKey !== null) {
+      this.derivSeqCache.set(cacheKey, res)
+    }
+    return res
+  }
+
+  private derivSeqUncached (
+    items: readonly number[],
+    minterm: number,
+    atStart: boolean,
+    visitedStars: Set<string>
+  ): number {
     const headId = items[0]
     const rest = items.slice(1)
     const head = this.nodes[headId]
@@ -744,15 +830,15 @@ export function compileAstToDfa (
 ): DfaCompileResult {
   const maxDfaStates = budget.maxDfaStates ?? DEFAULT_MAX_DFA_STATES
   const maxFormulaNodes = budget.maxFormulaNodes ?? DEFAULT_MAX_FORMULA_NODES
+  const maxDerivativeSteps = budget.maxDerivativeSteps ?? DEFAULT_MAX_DERIVATIVE_STEPS
   const numMinterms = partition.minterms.length
 
-  const interner = new NodeInterner(partition)
-  const rootNodeId = interner.compile(ast)
-  const fm = new FormulaManager(interner.nodes, maxFormulaNodes)
-
   try {
+    const interner = new NodeInterner(partition, Math.max(maxFormulaNodes * 2, 1024))
+    const rootNodeId = interner.compile(ast)
+    const fm = new FormulaManager(interner.nodes, maxFormulaNodes)
     const startFormula = fm.mkSeq([rootNodeId])
-    const engine = new DerivativeEngine(interner.nodes, fm)
+    const engine = new DerivativeEngine(interner.nodes, fm, maxDerivativeSteps)
 
     const stateMap = new Map<string, number>()
     const queue: Array<{ readonly stateId: number; readonly fid: number; readonly atStart: boolean }> = []
@@ -903,6 +989,27 @@ export function dfaCharMinterms (
   }
 }
 
+function assertSingletonMinterm (
+  partition: MintermPartition,
+  mintermId: number,
+  codeUnit: number,
+  context: string
+): void {
+  const mt = partition.minterms[mintermId]
+  if (
+    !mt ||
+    mt.intervals.length !== 1 ||
+    mt.intervals[0][0] !== codeUnit ||
+    mt.intervals[0][1] !== codeUnit
+  ) {
+    const hex = codeUnit.toString(16).toUpperCase().padStart(4, '0')
+    throw new Error(
+      `${context}: minterm partition is not congruent for U+${hex} ` +
+      `(include singleChar(0x${hex}) in partitionMinterms charSets)`
+    )
+  }
+}
+
 export function dfaLiteral (
   partition: MintermPartition,
   text: string,
@@ -914,11 +1021,13 @@ export function dfaLiteral (
   }
   const mintermIds: number[] = new Array(text.length)
   for (let i = 0; i < text.length; i++) {
-    const m = partition.codeUnitToMinterm(text.charCodeAt(i))
+    const code = text.charCodeAt(i)
+    const m = partition.codeUnitToMinterm(code)
     if (m < 0) {
       // Character outside alphabet -> literal is not in Σ* -> empty language
       return { ok: true, dfa: dfaEmpty(mCount) }
     }
+    assertSingletonMinterm(partition, m, code, 'dfaLiteral')
     mintermIds[i] = m
   }
   const numStates = text.length + 2 // 0..len (match progress), len+1 = dead
@@ -1412,6 +1521,9 @@ export function buildDomainDfa (
 
   const slashMinterm = partition.codeUnitToMinterm(0x2f)
   const dotMinterm = partition.codeUnitToMinterm(0x2e)
+  if (slashMinterm >= 0) {
+    assertSingletonMinterm(partition, slashMinterm, 0x2f, 'buildDomainDfa')
+  }
 
   if (domain === 'nonempty-segments') {
     // 0: start / after '/' (reject)
@@ -1431,6 +1543,10 @@ export function buildDomainDfa (
       accept: new Uint8Array([0, 1, 0]),
       transitions,
     }
+  }
+
+  if (dotMinterm >= 0) {
+    assertSingletonMinterm(partition, dotMinterm, 0x2e, 'buildDomainDfa')
   }
 
   // 'normalized-posix-path' (D_posix_norm):

@@ -261,15 +261,20 @@ in [docs/GLOB-AUTOMATA-FRAGMENT.md](./docs/GLOB-AUTOMATA-FRAGMENT.md)
 - **What formal equivalence reveals beyond the 40k fuzzer (`144` unique corpus patterns on `D_posix_norm`):**
   - Under `regex-level` `{ posix: true, strictSlashes: true }`, `74/144` patterns
     (including `[!a]`, also proven on `full-bmp` in 4 minterms) are **formally
-    equivalent** over all strings in `D_posix_norm`.
+    equivalent** at the compiled-regex level over all strings in `D_posix_norm`
+    (of the `70` non-equivalent regex-level rows, `9/70` have live-verified
+    witnesses and `61` exhibit `makeRe ≠ Live` drift).
   - Under `matcher-faithful` `{ posix: true, strictSlashes: true }`, Type I drops
     to **0/144** (proving `L(minimatch) ∩ D_posix_norm ⊆ L(picomatch)` across the
     entire corpus) and `22/144` trailing-`/**` patterns (such as `a/**`) are
-    formally equivalent—while `122/144` remain Type II non-equivalent due to
-    known upstream picomatch behaviors: `input === glob` literal self-matching
-    (`[!a]` → `"[!a]"`, [picomatch #71](https://github.com/micromatch/picomatch/issues/71))
-    and per-segment literal-bracket alternation (`[!a]/[ab]` → `"b/[ab]"`,
-    [picomatch PR #219](https://github.com/micromatch/picomatch/pull/219)).
+    formally equivalent—while `122/144` remain Type II non-equivalent (`122/122`
+    live-verified) due to two distinct picomatch behaviors: `104/144` from
+    `lib/picomatch.js` `input === glob` literal self-matching (`[!a]` → `"[!a]"`,
+    tracked in open [picomatch #71](https://github.com/micromatch/picomatch/issues/71)
+    and open [picomatch PR #219](https://github.com/micromatch/picomatch/pull/219),
+    which modifies only `lib/picomatch.js`), and `18/144` from `lib/parse.js`
+    per-segment literal-bracket alternation `(?:\[ab\]|[ab])` (`[!a]/[ab]` →
+    `"b/[ab]"`, untouched by PR #219).
   - Targeted probes automatically emit globally shortest witnesses for leading
     negated-bracket dotfile drift (`[!a]*` → `".a"`, `[!a]b` → `".b"`, `[!a]` on
     `D_segments` → `"."`; tracked in open
@@ -277,14 +282,17 @@ in [docs/GLOB-AUTOMATA-FRAGMENT.md](./docs/GLOB-AUTOMATA-FRAGMENT.md)
     positive bracket dotfile drift (`[a.]b` → `".b"`), `*.*` fastpath rejection
     (`"a."`, [picomatch #207](https://github.com/micromatch/picomatch/issues/207)
     — formally proven equivalent when `{ fastpaths: false }`), `**` newline
-    exclusion (`"\n"`, [picomatch #281](https://github.com/micromatch/picomatch/issues/281)
-    / [PR #215](https://github.com/micromatch/picomatch/pull/215)), and
-    `minimatch` internal `makeRe`-vs-`match()` self-audit drift (`61/144` corpus
-    patterns; tracked in `minimatch` [#124](https://github.com/isaacs/minimatch/issues/124),
+    exclusion (`"\n"`, tracked in open
+    [picomatch #281](https://github.com/micromatch/picomatch/issues/281) and
+    fixed in merged [picomatch PR #202](https://github.com/micromatch/picomatch/pull/202),
+    unreleased on npm through `4.0.7`; open `PR #215` addresses `*`/POSIX
+    `ONE_CHAR`, not `**`), and `minimatch` internal `makeRe`-vs-`match()`
+    self-audit drift (`61/144` corpus patterns; tracked in `minimatch`
+    [#124](https://github.com/isaacs/minimatch/issues/124),
     [#188](https://github.com/isaacs/minimatch/issues/188),
     [#268](https://github.com/isaacs/minimatch/issues/268)).
   - Constructs outside the fragment (e.g. `[[:alpha:]]` emitting `\p{...}/u`,
-    lookbehinds, backreferences, `\b`, non-shared options, or state/formula
+    lookbehinds, backreferences, `\b`, non-shared options, or AST/derivative/state
     budgets) return explicit structured `out-of-fragment` reasons.
 
 ---

@@ -57,6 +57,7 @@ export type ParseRegexOptions = {
   readonly alphabetProfile?: AlphabetProfile
   readonly includeLineTerminators?: boolean
   readonly maxQuantifierExpansion?: number
+  readonly maxAstNodes?: number
   readonly wrapUnanchored?: boolean
 }
 
@@ -76,6 +77,7 @@ export type ParseResult =
     }
 
 export const DEFAULT_MAX_QUANTIFIER_EXPANSION = 64
+export const DEFAULT_MAX_AST_NODES = 2048
 
 export const AST_EMPTY: RegexAstNode = Object.freeze({ kind: 'empty' })
 export const AST_EPSILON: RegexAstNode = Object.freeze({ kind: 'epsilon' })
@@ -200,27 +202,35 @@ export function mkNegLookaheadNode (inner: RegexAstNode): RegexAstNode {
   return { kind: 'neg-lookahead', inner }
 }
 
-export function collectAstCharSets (node: RegexAstNode, out: CharSet[] = []): CharSet[] {
+export function collectAstCharSets (
+  node: RegexAstNode,
+  out: CharSet[] = [],
+  visited: WeakSet<RegexAstNode> = new WeakSet<RegexAstNode>()
+): CharSet[] {
+  if (visited.has(node)) {
+    return out
+  }
+  visited.add(node)
   switch (node.kind) {
     case 'charset':
       out.push(node.charset)
       break
     case 'seq':
       for (const item of node.items) {
-        collectAstCharSets(item, out)
+        collectAstCharSets(item, out, visited)
       }
       break
     case 'alt':
       for (const branch of node.branches) {
-        collectAstCharSets(branch, out)
+        collectAstCharSets(branch, out, visited)
       }
       break
     case 'star':
-      collectAstCharSets(node.body, out)
+      collectAstCharSets(node.body, out, visited)
       break
     case 'pos-lookahead':
     case 'neg-lookahead':
-      collectAstCharSets(node.inner, out)
+      collectAstCharSets(node.inner, out, visited)
       break
     case 'empty':
     case 'epsilon':
@@ -231,30 +241,58 @@ export function collectAstCharSets (node: RegexAstNode, out: CharSet[] = []): Ch
   return out
 }
 
-function isProvablyStartAnchored (node: RegexAstNode): boolean {
+function isProvablyStartAnchored (
+  node: RegexAstNode,
+  memo: WeakMap<RegexAstNode, boolean> = new WeakMap<RegexAstNode, boolean>()
+): boolean {
+  const cached = memo.get(node)
+  if (cached !== undefined) {
+    return cached
+  }
+  let res: boolean
   switch (node.kind) {
     case 'start-anchor':
-      return true
+      res = true
+      break
     case 'seq':
-      return node.items.length > 0 && isProvablyStartAnchored(node.items[0])
+      res = node.items.length > 0 && isProvablyStartAnchored(node.items[0], memo)
+      break
     case 'alt':
-      return node.branches.length > 0 && node.branches.every(isProvablyStartAnchored)
+      res = node.branches.length > 0 && node.branches.every((b) => isProvablyStartAnchored(b, memo))
+      break
     default:
-      return false
+      res = false
+      break
   }
+  memo.set(node, res)
+  return res
 }
 
-function isProvablyEndAnchored (node: RegexAstNode): boolean {
+function isProvablyEndAnchored (
+  node: RegexAstNode,
+  memo: WeakMap<RegexAstNode, boolean> = new WeakMap<RegexAstNode, boolean>()
+): boolean {
+  const cached = memo.get(node)
+  if (cached !== undefined) {
+    return cached
+  }
+  let res: boolean
   switch (node.kind) {
     case 'end-anchor':
-      return true
+      res = true
+      break
     case 'seq':
-      return node.items.length > 0 && isProvablyEndAnchored(node.items[node.items.length - 1])
+      res = node.items.length > 0 && isProvablyEndAnchored(node.items[node.items.length - 1], memo)
+      break
     case 'alt':
-      return node.branches.length > 0 && node.branches.every(isProvablyEndAnchored)
+      res = node.branches.length > 0 && node.branches.every((b) => isProvablyEndAnchored(b, memo))
+      break
     default:
-      return false
+      res = false
+      break
   }
+  memo.set(node, res)
+  return res
 }
 
 function hasUnicodePropertyEscape (source: string): boolean {
@@ -304,20 +342,134 @@ class RegexParser {
   private readonly dotAll: boolean
   private readonly alphabet: CharSet
   private readonly maxQuantifierExpansion: number
+  private readonly maxAstNodes: number
   private pos = 0
+  private astNodesAllocated = 0
+  private readonly nodeWeights = new WeakMap<RegexAstNode, number>()
+  private readonly seenGroupNames = new Set<string>()
+  private sawBareK = false
 
   constructor (
     src: string,
     ignoreCase: boolean,
     dotAll: boolean,
     alphabet: CharSet,
-    maxQuantifierExpansion: number
+    maxQuantifierExpansion: number,
+    maxAstNodes: number
   ) {
     this.src = src
     this.ignoreCase = ignoreCase
     this.dotAll = dotAll
     this.alphabet = alphabet
     this.maxQuantifierExpansion = maxQuantifierExpansion
+    this.maxAstNodes = maxAstNodes
+  }
+
+  private getWeight (node: RegexAstNode): number {
+    return this.nodeWeights.get(node) ?? 1
+  }
+
+  private chargeWeight (weight: number, context: string): void {
+    if (weight > this.maxAstNodes) {
+      throw new FragmentError(
+        'quantifier-bound-exceeded',
+        `${context} expanded AST size (${weight}) exceeds maxAstNodes=${this.maxAstNodes}`
+      )
+    }
+  }
+
+  private trackNode (node: RegexAstNode, weight: number, context: string): RegexAstNode {
+    this.chargeWeight(weight, context)
+    if (
+      node === AST_EMPTY ||
+      node === AST_EPSILON ||
+      node === AST_START_ANCHOR ||
+      node === AST_END_ANCHOR
+    ) {
+      return node
+    }
+    this.astNodesAllocated++
+    if (this.astNodesAllocated > this.maxAstNodes * 2) {
+      throw new FragmentError(
+        'quantifier-bound-exceeded',
+        `Cumulative AST node allocations (${this.astNodesAllocated}) exceed limit ${this.maxAstNodes * 2}`
+      )
+    }
+    this.nodeWeights.set(node, weight)
+    return node
+  }
+
+  private makeSeq (rawItems: ReadonlyArray<RegexAstNode>): RegexAstNode {
+    let flatLen = 0
+    let childWeight = 0
+    for (const item of rawItems) {
+      if (item.kind === 'empty') {
+        return AST_EMPTY
+      }
+      if (item.kind === 'epsilon') {
+        continue
+      }
+      flatLen += item.kind === 'seq' ? item.items.length : 1
+      childWeight += this.getWeight(item)
+      if (flatLen > this.maxAstNodes || childWeight > this.maxAstNodes) {
+        throw new FragmentError(
+          'quantifier-bound-exceeded',
+          `Sequence AST expansion (items=${flatLen}, weight=${childWeight}) exceeds maxAstNodes=${this.maxAstNodes}`
+        )
+      }
+    }
+    const node = mkSeqNode(rawItems)
+    if (node.kind !== 'seq') {
+      return node
+    }
+    return this.trackNode(node, 1 + childWeight, 'Sequence')
+  }
+
+  private makeAlt (rawBranches: ReadonlyArray<RegexAstNode>): RegexAstNode {
+    let flatLen = 0
+    let childWeight = 0
+    for (const branch of rawBranches) {
+      if (branch.kind === 'empty') {
+        continue
+      }
+      flatLen += branch.kind === 'alt' ? branch.branches.length : 1
+      childWeight += this.getWeight(branch)
+      if (flatLen > this.maxAstNodes || childWeight > this.maxAstNodes) {
+        throw new FragmentError(
+          'quantifier-bound-exceeded',
+          `Alternation AST expansion (branches=${flatLen}, weight=${childWeight}) exceeds maxAstNodes=${this.maxAstNodes}`
+        )
+      }
+    }
+    const node = mkAltNode(rawBranches)
+    if (node.kind !== 'alt') {
+      return node
+    }
+    return this.trackNode(node, 1 + childWeight, 'Alternation')
+  }
+
+  private makeStar (body: RegexAstNode): RegexAstNode {
+    const node = mkStarNode(body)
+    if (node.kind !== 'star' || node === body) {
+      return node
+    }
+    return this.trackNode(node, 1 + this.getWeight(body), 'Star')
+  }
+
+  private makePosLookahead (inner: RegexAstNode): RegexAstNode {
+    const node = mkPosLookaheadNode(inner)
+    if (node.kind !== 'pos-lookahead') {
+      return node
+    }
+    return this.trackNode(node, 1 + this.getWeight(inner), 'Positive lookahead')
+  }
+
+  private makeNegLookahead (inner: RegexAstNode): RegexAstNode {
+    const node = mkNegLookaheadNode(inner)
+    if (node.kind !== 'neg-lookahead') {
+      return node
+    }
+    return this.trackNode(node, 1 + this.getWeight(inner), 'Negative lookahead')
   }
 
   parse (): RegexAstNode {
@@ -326,6 +478,12 @@ class RegexParser {
       throw new FragmentError(
         'parse-error',
         `Unexpected character '${this.src[this.pos]}' at offset ${this.pos}`
+      )
+    }
+    if (this.sawBareK && this.seenGroupNames.size > 0) {
+      throw new FragmentError(
+        'parse-error',
+        `Invalid '\\k' escape in RegExp containing named capturing group(s)`
       )
     }
     return node
@@ -337,7 +495,7 @@ class RegexParser {
       this.pos++
       branches.push(this.parseAlternative())
     }
-    return mkAltNode(branches)
+    return this.makeAlt(branches)
   }
 
   private parseAlternative (): RegexAstNode {
@@ -349,7 +507,7 @@ class RegexParser {
       }
       items.push(this.parseTerm())
     }
-    return mkSeqNode(items)
+    return this.makeSeq(items)
   }
 
   private parseTerm (): RegexAstNode {
@@ -455,14 +613,14 @@ class RegexParser {
         this.pos++
         const inner = this.parseDisjunction()
         this.expectCloseParen(openPos)
-        return { atom: mkPosLookaheadNode(inner), isAssertion: true }
+        return { atom: this.makePosLookahead(inner), isAssertion: true }
       }
 
       if (next === '!') {
         this.pos++
         const inner = this.parseDisjunction()
         this.expectCloseParen(openPos)
-        return { atom: mkNegLookaheadNode(inner), isAssertion: true }
+        return { atom: this.makeNegLookahead(inner), isAssertion: true }
       }
 
       if (next === '<') {
@@ -482,6 +640,13 @@ class RegexParser {
         if (!/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(name)) {
           throw new FragmentError('parse-error', `Invalid group name '${name}' at offset ${openPos}`)
         }
+        if (this.seenGroupNames.has(name)) {
+          throw new FragmentError(
+            'parse-error',
+            `Duplicate capture group name '${name}' at offset ${openPos}`
+          )
+        }
+        this.seenGroupNames.add(name)
         this.pos = closeAngle + 1
         const inner = this.parseDisjunction()
         this.expectCloseParen(openPos)
@@ -540,11 +705,14 @@ class RegexParser {
       )
     }
 
-    if (ch === 'k' && this.src[this.pos] === '<') {
-      throw new FragmentError(
-        'unsupported-backreference',
-        `Named backreference '\\k<...>' at offset ${escPos} is outside the supported fragment`
-      )
+    if (ch === 'k') {
+      if (this.src[this.pos] === '<') {
+        throw new FragmentError(
+          'unsupported-backreference',
+          `Named backreference '\\k<...>' at offset ${escPos} is outside the supported fragment`
+        )
+      }
+      this.sawBareK = true
     }
 
     if (ch >= '1' && ch <= '9') {
@@ -732,6 +900,10 @@ class RegexParser {
       return { kind: 'single', code: val }
     }
 
+    if (next === 'k') {
+      this.sawBareK = true
+    }
+
     const code = this.decodeSimpleOrHexEscape(next, true)
     return { kind: 'single', code }
   }
@@ -854,30 +1026,36 @@ class RegexParser {
       return min === 0 ? AST_EPSILON : atom
     }
 
-    // Desugar into Seq / Alt / Star
+    // Desugar into Seq / Alt / Star with cumulative AST size enforcement
     if (min === 0 && max === null) {
-      return mkStarNode(atom)
+      return this.makeStar(atom)
     }
     if (min === 1 && max === null) {
-      return mkSeqNode([atom, mkStarNode(atom)])
+      return this.makeSeq([atom, this.makeStar(atom)])
     }
     if (min === 0 && max === 1) {
-      return mkAltNode([AST_EPSILON, atom])
+      return this.makeAlt([AST_EPSILON, atom])
     }
+
+    const atomWeight = this.getWeight(atom)
+    const optionalCount = max === null ? 0 : (max - min)
+    const starCost = max === null ? (1 + atomWeight) : 0
+    const estimatedWeight = 1 + min * atomWeight + optionalCount * (2 + atomWeight) + starCost
+    this.chargeWeight(estimatedWeight, `Quantifier {${min},${max === null ? '' : max}}`)
 
     const parts: RegexAstNode[] = []
     for (let i = 0; i < min; i++) {
       parts.push(atom)
     }
     if (max === null) {
-      parts.push(mkStarNode(atom))
-    } else {
-      const opt = mkAltNode([AST_EPSILON, atom])
+      parts.push(this.makeStar(atom))
+    } else if (optionalCount > 0) {
+      const opt = this.makeAlt([AST_EPSILON, atom])
       for (let i = min; i < max; i++) {
         parts.push(opt)
       }
     }
-    return mkSeqNode(parts)
+    return this.makeSeq(parts)
   }
 }
 
@@ -911,8 +1089,18 @@ export function parseRegex (
     profile: options.alphabetProfile ?? 'printable-ascii',
     includeLineTerminators: options.includeLineTerminators ?? false,
   }
-  const alphabet = options.alphabet ?? resolveAlphabet(alphaOpts)
+  const alphabet = options.alphabet !== undefined
+    ? normalizeIntervals(options.alphabet)
+    : resolveAlphabet(alphaOpts)
+  if (isCharSetEmpty(alphabet)) {
+    return {
+      ok: false,
+      reason: 'parse-error',
+      detail: 'Custom alphabet cannot be empty',
+    }
+  }
   const maxQuantifierExpansion = options.maxQuantifierExpansion ?? DEFAULT_MAX_QUANTIFIER_EXPANSION
+  const maxAstNodes = options.maxAstNodes ?? DEFAULT_MAX_AST_NODES
   const wrapUnanchored = options.wrapUnanchored ?? true
 
   // Validate flags explicitly before parsing body.
@@ -971,7 +1159,14 @@ export function parseRegex (
   }
 
   try {
-    const parser = new RegexParser(source, ignoreCase, dotAll, alphabet, maxQuantifierExpansion)
+    const parser = new RegexParser(
+      source,
+      ignoreCase,
+      dotAll,
+      alphabet,
+      maxQuantifierExpansion,
+      maxAstNodes
+    )
     const rawAst = parser.parse()
 
     let ast = rawAst

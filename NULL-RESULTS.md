@@ -123,7 +123,10 @@ yields genuine scoped equivalence proofs across all infinitely many strings in
 3. **`regex-level` full two-sided equivalence under `{ posix: true, strictSlashes: true }`:**
    `74 / 144` corpus patterns (including `[!a]`, also proven equivalent over all
    65,536 UTF-16 code units in `full-bmp` using 4 congruence minterms) are formally
-   proven equivalent on `D_posix_norm`.
+   proven equivalent at the compiled-regex level on `D_posix_norm` (0 witnesses;
+   distinct from runtime matcher equivalence, where `9 / 70` non-eq regex-level
+   rows are live-verified and `matcher-faithful` isolates `input === glob` drift
+   on those `74` rows).
 4. **Targeted clean controls (`D_posix_norm`):**
    - `*.*` with `{ posix: true, strictSlashes: true, fastpaths: false }` (`matcher-faithful`):
      formally equivalent (confirming `picomatch#207` is isolated to `fastpaths`).
@@ -133,8 +136,8 @@ yields genuine scoped equivalence proofs across all infinitely many strings in
      corpus patterns (including `[!a]`) are formally equivalent on `D_posix_norm`.
 5. **Engine soundness verification:** `0` internal DFA-vs-V8 mismatches across
    `6,000+` seeded `(regex, string)` checks and `0` matcher-faithful mismatches
-   across `8,000+` seeded `(pattern, path)` checks in
-   `test/glob-automata-equivalence.test.ts`.
+   across `20,000+` seeded `(pattern, path)` checks (plus multi-globstar and
+   `D_ascii` regression/fuzz suites) in `test/glob-automata-equivalence.test.ts`.
 
 ## Scope limits
 
