@@ -17,7 +17,6 @@ import {
   evaluateContainment,
   formatIpv4Canonical,
   formatIpv6Canonical,
-  isPct25EncodedZoneCandidate,
   parseIpStrict,
   type OracleContainmentEvaluation,
 } from '../lib/ip-math-oracle'
@@ -372,7 +371,7 @@ export function buildCuratedMatrix(): CorpusCase[] {
   add('non-canonical-cidr-host-bits', '2001:db9::1', '2001:db8::1/32', 'v6 host bits set miss')
   add('non-canonical-cidr-host-bits', 'fe80::1', 'fe80::dead:beef/10', 'link-local host bits set match')
 
-  // Category 7: Extreme prefix boundaries (/0, /1, /31, /32, /64, /127, /128) (17 cases)
+  // Category 7: Extreme prefix boundaries (/0, /1, /32, /128 — 15 canonical + 2 host-bit /0; /31, /64, /127 in Category 1) (17 cases)
   add('extreme-prefix-boundaries', '0.0.0.0', '0.0.0.0/0', 'v4 /0 min')
   add('extreme-prefix-boundaries', '255.255.255.255', '0.0.0.0/0', 'v4 /0 max')
   add('extreme-prefix-boundaries', '192.168.1.1', '10.0.0.1/0', 'v4 /0 non-canonical host bits')
@@ -439,7 +438,7 @@ export function buildCuratedMatrix(): CorpusCase[] {
   add('whitespace-and-control', '10.0.0.1', '10.0.0.0/8\n', 'trailing newline v4 CIDR mask')
   add('whitespace-and-control', '2001:db8::1', '2001:db8::/32 ', 'trailing space v6 CIDR mask')
 
-  // Category 11: Malformed / missing CIDR masks & bare-IP queries (29 cases)
+  // Category 11: Malformed / missing CIDR masks & bare-IP queries (35 cases)
   add('malformed-and-missing-masks', '10.0.0.1', '10.0.0.0/', 'empty v4 mask (netmask -> /32, range_check -> ALL v4!)')
   add('malformed-and-missing-masks', '10.0.0.0', '10.0.0.0/', 'empty v4 mask exact addr (netmask -> /32!)')
   add('malformed-and-missing-masks', '192.168.1.1', '10.0.0.0/', 'empty v4 mask unrelated IP (range_check -> ALL v4!)')
@@ -815,11 +814,98 @@ function isIpv4CompatDotted(s: string): boolean {
   return lower.startsWith('::') && !lower.startsWith('::ffff:') && lower.indexOf(':', 2) === -1 && lower.includes('.')
 }
 
+function isInetAtonIpv4Shape(input: string): boolean {
+  if (
+    input.length === 0 ||
+    /\s/.test(input) ||
+    input.includes(':') ||
+    input.includes('/') ||
+    input.includes('%')
+  ) {
+    return false
+  }
+  const parts = input.split('.')
+  if (parts.length < 1 || parts.length > 4) {
+    return false
+  }
+  const values: bigint[] = []
+  let hasNonCanonicalOctet = false
+  for (const part of parts) {
+    if (/^0[xX][0-9A-Fa-f]+$/.test(part)) {
+      values.push(BigInt(part))
+      hasNonCanonicalOctet = true
+    } else if (/^0[0-7]+$/.test(part)) {
+      values.push(BigInt(`0o${part.slice(1)}`))
+      hasNonCanonicalOctet = true
+    } else if (/^(?:0|[1-9][0-9]*)$/.test(part)) {
+      values.push(BigInt(part))
+    } else {
+      return false
+    }
+  }
+  if (parts.length === 1) {
+    return values[0] <= 0xffffffffn
+  }
+  if (parts.length === 2) {
+    return values[0] <= 0xffn && values[1] <= 0xffffffn
+  }
+  if (parts.length === 3) {
+    return values[0] <= 0xffn && values[1] <= 0xffn && values[2] <= 0xffffn
+  }
+  // 4-part form: must have at least one octal/hex component (strict 4-part decimal is canonical, not inet_aton)
+  return hasNonCanonicalOctet && values.every((v) => v <= 0xffn)
+}
+
+function isInetAtonIpv4CidrShape(cidr: string): boolean {
+  const slashIdx = cidr.indexOf('/')
+  if (slashIdx === -1 || cidr.indexOf('/', slashIdx + 1) !== -1) {
+    return false
+  }
+  const addrPart = cidr.slice(0, slashIdx)
+  const prefixPart = cidr.slice(slashIdx + 1)
+  if (!isInetAtonIpv4Shape(addrPart)) {
+    return false
+  }
+  if (!/^(?:0|[1-9][0-9]?|0[0-9]{1,2})$/.test(prefixPart)) {
+    return false
+  }
+  const prefixLen = Number(prefixPart)
+  return prefixLen >= 0 && prefixLen <= 32
+}
+
 function isLeadingZeroCidrPrefix(cidr: string): boolean {
   const idx = cidr.indexOf('/')
   if (idx === -1 || cidr.indexOf('/', idx + 1) !== -1) return false
+  const addrPart = cidr.slice(0, idx)
   const p = cidr.slice(idx + 1)
-  return /^0\d+$/.test(p)
+  if (!/^0\d+$/.test(p)) return false
+  const isV6 = addrPart.includes(':')
+  const parsedAddr = parseIpStrict(addrPart, { allowZone: false })
+  if (!parsedAddr.ok && !(isV6 ? false : isInetAtonIpv4Shape(addrPart))) {
+    return false
+  }
+  const prefixLen = Number(p)
+  const maxBits = isV6 ? 128 : 32
+  return prefixLen >= 0 && prefixLen <= maxBits
+}
+
+function hasInvalidOrTrailingIpv6ZoneInCidr(cidr: string): boolean {
+  if (!cidr.includes(':') || !cidr.includes('%')) return false
+  const slashIdx = cidr.indexOf('/')
+  if (slashIdx === -1) {
+    const parsed = parseIpStrict(cidr)
+    return !parsed.ok && (parsed.code === 'empty-zone-id' || parsed.code === 'invalid-zone-id')
+  }
+  const addrPart = cidr.slice(0, slashIdx)
+  const prefixPart = cidr.slice(slashIdx + 1)
+  if (prefixPart.includes('%')) {
+    return true
+  }
+  if (addrPart.includes('%')) {
+    const parsed = parseIpStrict(addrPart)
+    return !parsed.ok && (parsed.code === 'empty-zone-id' || parsed.code === 'invalid-zone-id')
+  }
+  return false
 }
 
 function isOverlongIpv6Hextet(s: string): boolean {
@@ -841,6 +927,15 @@ function isBareIpString(cidr: string): boolean {
 function isDottedMaskCidr(cidr: string): boolean {
   const parts = cidr.split('/')
   return parts.length === 2 && parseIpStrict(parts[0]).ok && parseIpStrict(parts[1]).ok
+}
+
+const IP_ADDRESS_PERMISSIVE_ZONE_CLASSIFICATION: DriftClassification = {
+  bucket: 'documented-dialect',
+  ruleId: 'ip-address-permissive-zone-parsing',
+  summary:
+    'ip-cidr@4.0.2 (via ip-address) deliberately accepts any non-newline suffix after "%" (including empty "%", spaces, extra "%", and trailing "%zone" after "/prefix")',
+  reference:
+    'beaugunderson/ip-address src/ipv6.ts:150-156 / commit ec80fcd (deliberately accepts any non-newline suffix after "%" even on 10.7.7 main; CVE-2026-111997 fixed only quadratic regex backtracking while explicitly preserving zone parsing)',
 }
 
 function adapterAgreesWithStrictOracle(
@@ -896,6 +991,17 @@ function adapterAgreesWithStrictOracle(
     // a valid RFC 6874 unreserved zone is classified explicitly below.
     if (lib === 'cidr-matcher') {
       // cidr-matcher rejects all zoned IPv6 via node-ip6addr#3 (not zone-aware).
+      return false
+    }
+    if (
+      lib === 'ip-cidr' &&
+      hasEmbeddedIpv4Tail(ev.ipInput) &&
+      ev.cidr.ok &&
+      ev.cidr.cidr.family === 6 &&
+      ev.maskedContainsIgnoringZone === true
+    ) {
+      // Do not credit ip-cidr's IPv6-to-IPv4 coercion miss on ::ffff:a.b.c.d%zone
+      // against an IPv6 CIDR as an agreement with Go's zonedIpv6Policy: 'reject'.
       return false
     }
     if (lib === 'range_check') {
@@ -954,7 +1060,7 @@ export function classifyDisagreement(
           reference: 'whitequark/ipaddr.js PR #217 (explicitly notes parseCIDR accepts zoned IPv6)',
         }
       }
-      if (res.metadata?.isRange === true && !cidrInput.includes(':')) {
+      if (res.metadata?.isRange === true && isInetAtonIpv4CidrShape(cidrInput)) {
         return {
           bucket: 'documented-dialect',
           ruleId: 'inet-aton-non-canonical-ipv4-cidr',
@@ -962,10 +1068,7 @@ export function classifyDisagreement(
           reference: 'whitequark/ipaddr.js IPv4 inet_aton dialect',
         }
       }
-      if (
-        cidrInput.includes('/') &&
-        (res.status === 'match' || res.metadata?.isRange === false)
-      ) {
+      if (cidrInput.includes('/') && res.status === 'match') {
         return {
           bucket: 'candidate-novel-correctness-drift',
           ruleId: 'range-check-inrange-bypasses-parsecidr',
@@ -978,7 +1081,7 @@ export function classifyDisagreement(
     }
 
     if (ev.cidr.ok && ev.nonCanonicalHostBits) {
-      if (!ev.ip.ok && res.status === 'match') {
+      if (!ev.ip.ok && isInetAtonIpv4Shape(ipInput) && res.status === 'match') {
         return {
           bucket: 'candidate-novel-correctness-drift',
           ruleId: 'range-check-inrange-inet-aton-asymmetry',
@@ -987,11 +1090,13 @@ export function classifyDisagreement(
           reference: 'keverw/range_check src/index.ts:56-57 vs version() #25',
         }
       }
-      return {
-        bucket: 'documented-dialect',
-        ruleId: 'non-canonical-cidr-host-bits-masked',
-        summary: 'Accepts non-canonical CIDR host bits and applies network bitmask during containment',
-        reference: 'RFC 4632 §3.1 host-in-subnet vs network-block mode (Go net/netip & Python strict=False)',
+      if (ev.ip.ok || res.status !== 'match') {
+        return {
+          bucket: 'documented-dialect',
+          ruleId: 'non-canonical-cidr-host-bits-masked',
+          summary: 'Accepts non-canonical CIDR host bits and applies network bitmask during containment',
+          reference: 'RFC 4632 §3.1 host-in-subnet vs network-block mode (Go net/netip & Python strict=False)',
+        }
       }
     }
 
@@ -1013,7 +1118,7 @@ export function classifyDisagreement(
       }
     }
 
-    if (ev.cidr.ok && !ev.ip.ok && res.status === 'match') {
+    if (ev.cidr.ok && !ev.ip.ok && isInetAtonIpv4Shape(ipInput) && res.status === 'match') {
       return {
         bucket: 'candidate-novel-correctness-drift',
         ruleId: 'range-check-inrange-inet-aton-asymmetry',
@@ -1062,7 +1167,7 @@ export function classifyDisagreement(
           reference: 'whitequark/ipaddr.js PR #217 (explicitly notes parseCIDR accepts zoned IPv6)',
         }
       }
-      if (!cidrInput.includes(':')) {
+      if (isInetAtonIpv4CidrShape(cidrInput)) {
         return {
           bucket: 'documented-dialect',
           ruleId: 'inet-aton-non-canonical-ipv4-cidr',
@@ -1073,7 +1178,7 @@ export function classifyDisagreement(
     }
 
     if (ev.cidr.ok && ev.nonCanonicalHostBits) {
-      if (!ev.ip.ok && !ipInput.includes(':')) {
+      if (!ev.ip.ok && isInetAtonIpv4Shape(ipInput)) {
         return {
           bucket: 'documented-dialect',
           ruleId: 'inet-aton-non-canonical-ipv4',
@@ -1081,11 +1186,13 @@ export function classifyDisagreement(
           reference: 'whitequark/ipaddr.js documented IPv4 inet_aton parser',
         }
       }
-      return {
-        bucket: 'documented-dialect',
-        ruleId: 'non-canonical-cidr-host-bits-masked',
-        summary: 'Accepts non-canonical CIDR host bits and masks during .match()',
-        reference: 'whitequark/ipaddr.js#144 (by design; parseCIDR retains host bits, match masks)',
+      if (ev.ip.ok || res.status === 'invalid-ip') {
+        return {
+          bucket: 'documented-dialect',
+          ruleId: 'non-canonical-cidr-host-bits-masked',
+          summary: 'Accepts non-canonical CIDR host bits and masks during .match()',
+          reference: 'whitequark/ipaddr.js#144 (by design; parseCIDR retains host bits, match masks)',
+        }
       }
     }
 
@@ -1107,7 +1214,7 @@ export function classifyDisagreement(
       }
     }
 
-    if (ev.cidr.ok && !ev.ip.ok && !ipInput.includes(':')) {
+    if (ev.cidr.ok && !ev.ip.ok && isInetAtonIpv4Shape(ipInput)) {
       return {
         bucket: 'documented-dialect',
         ruleId: 'inet-aton-non-canonical-ipv4',
@@ -1190,28 +1297,67 @@ export function classifyDisagreement(
         }
       }
 
-      // Candidate novel: zone ID in IPv6 CIDR (fe80::1%eth0/64, fe80::%eth0/64)
-      if (ev.cidr.code === 'zone-not-allowed-in-cidr') {
+      // Candidate novel: unconditional "%" strip in IPv6 CIDRs (both slashed fe80::1%eth0/64
+      // and bare fe80::1%eth0) and empty/invalid-zone IPv6 IPs — checked BEFORE bare-IP
+      // dialect so zone stripping is never masked by netmask-bare-ip-or-dotted-mask-cidr.
+      if (
+        ev.cidr.code === 'zone-not-allowed-in-cidr' ||
+        (cidrInput.includes(':') && cidrInput.includes('%')) ||
+        (!ev.ip.ok &&
+          (ev.ip.code === 'empty-zone-id' || ev.ip.code === 'invalid-zone-id') &&
+          res.status !== 'invalid-ip' &&
+          res.status !== 'invalid-cidr')
+      ) {
         return {
           bucket: 'candidate-novel-correctness-drift',
           ruleId: 'netmask-v6-unconditional-zone-strip',
           summary:
-            'netmask6.ts unconditionally strips everything from "%" onward, accepting zone IDs in CIDRs, empty "%", and invalid zone chars',
+            'netmask6.ts unconditionally strips everything from "%" onward, accepting zone IDs in CIDRs (including bare zoned IPv6), empty "%", and invalid zone chars',
           reference: 'rs/node-netmask lib/netmask6.ts:7-10 (reproduces on npm 2.1.2 & master; no open issue/PR)',
         }
       }
 
-      // Candidate novel: non-hex IPv6 hextet inside CIDR (e.g. 2001:db8:...:1g/32)
+      // Candidate novel: zero-length "::" inside IPv6 CIDR (e.g. 1:2:3:4:5:6:7::8/64)
       if (
         ev.cidr.code === 'invalid-address' &&
         cidrInput.includes(':') &&
-        ev.cidr.addressError === 'invalid-ipv6-hextet'
+        ev.cidr.addressError === 'double-colon-zero-expansion'
+      ) {
+        return {
+          bucket: 'candidate-novel-correctness-drift',
+          ruleId: 'netmask-v6-zero-length-double-colon',
+          summary:
+            'netmask6.ts checks missing < 0 instead of missing <= 0, accepting zero-length "::" (1:2:3:4:5:6:7::8) in violation of RFC 4291 §2.2',
+          reference: 'rs/node-netmask lib/netmask6.ts:36 (reproduces on npm 2.1.2 & master; no open issue/PR)',
+        }
+      }
+
+      // Candidate novel: embedded inet_aton IPv4 inside IPv6 CIDR
+      if (
+        ev.cidr.code === 'invalid-address' &&
+        cidrInput.includes(':') &&
+        ev.cidr.addressError === 'invalid-ipv6-embedded-ipv4'
+      ) {
+        return {
+          bucket: 'candidate-novel-correctness-drift',
+          ruleId: 'netmask-v6-embedded-ipv4-inet-aton',
+          summary:
+            'netmask6.ts delegates IPv6-embedded IPv4 to inet_aton ip2long(), accepting octal/hex/shorthand embedded IPv4 (::ffff:0177.0.0.1, ::ffff:127.1)',
+          reference: 'rs/node-netmask lib/netmask6.ts:14-21 (reproduces on npm 2.1.2 & master; no open issue/PR)',
+        }
+      }
+
+      // Candidate novel: non-hex or overlong IPv6 hextet inside CIDR (e.g. 2001:db8:...:1g/32, 2001:00db8::/32)
+      if (
+        ev.cidr.code === 'invalid-address' &&
+        cidrInput.includes(':') &&
+        (ev.cidr.addressError === 'invalid-ipv6-hextet' || isOverlongIpv6Hextet(cidrInput))
       ) {
         return {
           bucket: 'candidate-novel-correctness-drift',
           ruleId: 'netmask-v6-unvalidated-parseint-hextet',
           summary:
-            'netmask6.ts parseIPv6Pure() uses unvalidated parseInt(g, 16), accepting non-hex suffixes (1g), 0x1, -0, +1, and whitespace inside IPv6 hextets',
+            'netmask6.ts parseIPv6Pure() uses unvalidated parseInt(g, 16), accepting non-hex suffixes (1g), 0x1, -0, +1, overlong hextets, and whitespace inside IPv6 hextets',
           reference: 'rs/node-netmask lib/netmask6.ts:54 (reproduces on npm 2.1.2 & master; no open issue/PR)',
         }
       }
@@ -1219,6 +1365,8 @@ export function classifyDisagreement(
       // Known upstream: open PR #65 for non-decimal parseInt prefix lengths (8abc, +8, " 8", "8 ", 32abc, 0x10, 32/64)
       if (
         slashIdx !== -1 &&
+        (ev.cidr.code === 'invalid-prefix' ||
+          (cidrInput.includes(':') && ev.cidr.code === 'multiple-slashes')) &&
         !isLeadingZeroCidrPrefix(cidrInput) &&
         !isDottedMaskCidr(cidrInput) &&
         !/^(?:0|[1-9][0-9]*)$/.test(maskPart)
@@ -1250,7 +1398,7 @@ export function classifyDisagreement(
         }
       }
 
-      if (!cidrInput.includes(':')) {
+      if (isInetAtonIpv4CidrShape(cidrInput) || isInetAtonIpv4Shape(cidrInput)) {
         return {
           bucket: 'documented-dialect',
           ruleId: 'inet-aton-non-canonical-ipv4-cidr',
@@ -1261,11 +1409,13 @@ export function classifyDisagreement(
     }
 
     if (ev.cidr.ok && ev.nonCanonicalHostBits) {
-      return {
-        bucket: 'documented-dialect',
-        ruleId: 'non-canonical-cidr-host-bits-masked',
-        summary: 'Accepts non-canonical CIDR host bits and masks base network during construction',
-        reference: 'RFC 4632 §3.1 host-in-subnet vs network-block mode',
+      if (ev.ip.ok || res.status === 'invalid-ip') {
+        return {
+          bucket: 'documented-dialect',
+          ruleId: 'non-canonical-cidr-host-bits-masked',
+          summary: 'Accepts non-canonical CIDR host bits and masks base network during construction',
+          reference: 'RFC 4632 §3.1 host-in-subnet vs network-block mode',
+        }
       }
     }
 
@@ -1284,7 +1434,7 @@ export function classifyDisagreement(
           bucket: 'candidate-novel-correctness-drift',
           ruleId: 'netmask-v6-unconditional-zone-strip',
           summary:
-            'netmask6.ts unconditionally strips everything from "%" onward, accepting empty "%" and invalid zone chars',
+            'netmask6.ts unconditionally strips everything from "%" onward, accepting zone IDs in CIDRs (including bare zoned IPv6), empty "%", and invalid zone chars',
           reference: 'rs/node-netmask lib/netmask6.ts:7-10 (reproduces on npm 2.1.2 & master; no open issue/PR)',
         }
       }
@@ -1297,16 +1447,16 @@ export function classifyDisagreement(
           reference: 'rs/node-netmask lib/netmask6.ts:14-21 (reproduces on npm 2.1.2 & master; no open issue/PR)',
         }
       }
-      if (ev.ip.code === 'invalid-ipv6-hextet') {
+      if (ev.ip.code === 'invalid-ipv6-hextet' || isOverlongIpv6Hextet(ipInput)) {
         return {
           bucket: 'candidate-novel-correctness-drift',
           ruleId: 'netmask-v6-unvalidated-parseint-hextet',
           summary:
-            'netmask6.ts parseIPv6Pure() uses unvalidated parseInt(g, 16), accepting non-hex suffixes (1g), 0x1, -0, +1, and trailing/leading whitespace in hextets',
+            'netmask6.ts parseIPv6Pure() uses unvalidated parseInt(g, 16), accepting non-hex suffixes (1g), 0x1, -0, +1, overlong hextets, and trailing/leading whitespace in hextets',
           reference: 'rs/node-netmask lib/netmask6.ts:54 (reproduces on npm 2.1.2 & master; no open issue/PR)',
         }
       }
-      if (!ipInput.includes(':')) {
+      if (isInetAtonIpv4Shape(ipInput)) {
         return {
           bucket: 'documented-dialect',
           ruleId: 'inet-aton-non-canonical-ipv4',
@@ -1339,63 +1489,32 @@ export function classifyDisagreement(
         ruleId: 'ip-cidr-ipv6-dotted-cidr-corruption',
         summary:
           'ip-cidr IPCIDR.createAddress() strips IPv6 prefixes and discards /104 or /120 masks on dotted-quad IPv6 CIDRs (1-digit octets throw or become IPv4 /24; 2/3-digit octets collapse to IPv4 /32)',
-        reference: 'ortexx/ip-cidr index.js:160,164-166 (reproduces on 4.0.2 & master; no open issue/PR)',
+        reference: 'ortexx/ip-cidr index.js:178,182-184 (reproduces on 4.0.2 & master; no open issue/PR)',
       }
     }
 
-    // Documented dialect (ortexx/ip-cidr#16): ip-cidr intentionally unwraps valid
-    // IPv4-mapped ::ffff:a.b.c.d against IPv4 CIDRs (e.g. ::ffff:127.0.0.1 in 127.0.0.0/8).
-    if (
-      ev.ip.ok &&
-      ev.ip.ip.isIpv4Mapped &&
-      isIpv4MappedDotted(ipInput) &&
-      ev.cidr.ok &&
-      ev.cidr.cidr.family === 4 &&
-      res.status === 'match'
-    ) {
-      return {
-        bucket: 'documented-dialect',
-        ruleId: 'ip-cidr-v4mapped-unwrapped-for-v4-cidr',
-        summary:
-          'ip-cidr@4.0.2 intentionally unwraps valid dotted ::ffff:a.b.c.d addresses when matching against IPv4 CIDRs (added in #16)',
-        reference: 'ortexx/ip-cidr#16 (commits 8f76c93 & b5538c9)',
-      }
-    }
-
-    // Candidate novel: IPv6 embedded-IPv4 IP address coercion to IPv4 — breaks
-    // ::ffff:a.b.c.d against IPv6 CIDRs (::ffff:0:0/96), coerces non-mapped
-    // IPv6 (2001:db8::a.b.c.d, 64:ff9b::a.b.c.d, ::a.b.c.d) to IPv4, and strips
-    // invalid IPv6 prefixes like 1:2:3:4:5:6::1.2.3.4 into valid IPv4 1.2.3.4!
-    if (hasEmbeddedIpv4Tail(ipInput) && res.status !== 'invalid-ip') {
-      return {
-        bucket: 'candidate-novel-correctness-drift',
-        ruleId: 'ip-cidr-ipv6-embedded-v4-coercion',
-        summary:
-          'ip-cidr IPCIDR.createAddress() unconditionally coerces dotted-quad IPv6 (including non-mapped 2001:db8::a.b.c.d, 64:ff9b::a.b.c.d, ::a.b.c.d, and invalid 1:2:3:4:5:6::1.2.3.4) into IPv4, causing matches against IPv4 CIDRs and misses against their own IPv6 CIDRs (including ::ffff:0:0/96)',
-        reference: 'ortexx/ip-cidr index.js:160,164-166 (reproduces on 4.0.2 & master; no open issue/PR)',
-      }
-    }
-
-    // Known upstream: cross-family isInSubnet via ip-address@9.0.5 (CVE-2026-101912 / #53)
-    if (ev.crossFamily && res.status === 'match') {
-      return {
-        bucket: 'known-upstream',
-        ruleId: 'ip-cidr-cross-family-isinsubnet',
-        summary:
-          'ip-cidr@4.0.2 inherits ip-address@9.0.5 cross-family isInSubnet() bug (e.g. ::1 in 0.0.0.0/0, 0a00::1 in 10.0.0.0/8, 127.0.0.1 in ::/0)',
-        reference: 'ortexx/ip-cidr#53 (PR #52/#54) + beaugunderson/ip-address CVE-2026-101912 / GHSA-j6r3-76f7-8jcv',
-      }
-    }
-
+    // Evaluate CIDR-level rules BEFORE IP-level embedded-IPv4 coercion so invalid
+    // or non-canonical CIDRs paired with ::ffff:a.b.c.d IPs are classified by
+    // their exact CIDR rule and never falsely promoted to candidate-novel.
     if (!ev.cidr.ok) {
       if (cidrInput.includes(':') && ev.cidr.code === 'multiple-slashes') {
         return {
-          bucket: 'candidate-novel-correctness-drift',
+          bucket: 'known-upstream',
           ruleId: 'ip-cidr-ipv6-multi-slash-cidr',
           summary:
-            'ip-cidr@4.0.2 accepts multi-slash IPv6 CIDR (e.g. 2001:db8::/32/64) by matching trailing /64 via ip-address@9.0.5',
-          reference: 'ortexx/ip-cidr via ip-address@9.0.5 Address6 subnet parsing (no open issue in ip-cidr)',
+            'ip-cidr@4.0.2 accepts multi-slash IPv6 CIDR (e.g. 2001:db8::/32/64) by matching trailing /64 via transitive ip-address@9.0.5',
+          reference:
+            'ortexx/ip-cidr#53 (PR #52/#54) + beaugunderson/ip-address commit 56368cb / CVE-2026-69192 / GHSA-mwp4-54f8-5fhr (fixed in ip-address@10.3.1, src/ipv6.ts:140-145)',
         }
+      }
+      if (
+        hasInvalidOrTrailingIpv6ZoneInCidr(cidrInput) ||
+        (!ev.ip.ok &&
+          (ev.ip.code === 'empty-zone-id' || ev.ip.code === 'invalid-zone-id') &&
+          res.status !== 'invalid-ip' &&
+          res.status !== 'invalid-cidr')
+      ) {
+        return IP_ADDRESS_PERMISSIVE_ZONE_CLASSIFICATION
       }
       if (isLeadingZeroCidrPrefix(cidrInput)) {
         return {
@@ -1424,13 +1543,63 @@ export function classifyDisagreement(
       }
     }
 
-    if (ev.cidr.ok && !ev.ip.ok && (ev.ip.code === 'empty-zone-id' || ev.ip.code === 'invalid-zone-id')) {
+    // Documented dialect (ortexx/ip-cidr#16): ip-cidr intentionally unwraps valid
+    // IPv4-mapped ::ffff:a.b.c.d against IPv4 CIDRs (e.g. ::ffff:127.0.0.1 in 127.0.0.0/8).
+    if (
+      ev.ip.ok &&
+      ev.ip.ip.isIpv4Mapped &&
+      isIpv4MappedDotted(ipInput) &&
+      ev.cidr.ok &&
+      !ev.nonCanonicalHostBits &&
+      ev.cidr.cidr.family === 4 &&
+      res.status === 'match'
+    ) {
+      return {
+        bucket: 'documented-dialect',
+        ruleId: 'ip-cidr-v4mapped-unwrapped-for-v4-cidr',
+        summary:
+          'ip-cidr@4.0.2 intentionally unwraps valid dotted ::ffff:a.b.c.d addresses when matching against IPv4 CIDRs (added in #16)',
+        reference: 'ortexx/ip-cidr#16 (commits 8f76c93 & b5538c9)',
+      }
+    }
+
+    // Candidate novel: IPv6 embedded-IPv4 IP address coercion to IPv4 — breaks
+    // ::ffff:a.b.c.d against IPv6 CIDRs (::ffff:0:0/96), coerces non-mapped
+    // IPv6 (2001:db8::a.b.c.d, 64:ff9b::a.b.c.d, ::a.b.c.d) to IPv4, and strips
+    // invalid IPv6 prefixes like 1:2:3:4:5:6::1.2.3.4 into valid IPv4 1.2.3.4!
+    if (
+      ev.cidr.ok &&
+      !ev.nonCanonicalHostBits &&
+      hasEmbeddedIpv4Tail(ipInput) &&
+      res.status !== 'invalid-ip'
+    ) {
+      return {
+        bucket: 'candidate-novel-correctness-drift',
+        ruleId: 'ip-cidr-ipv6-embedded-v4-coercion',
+        summary:
+          'ip-cidr IPCIDR.createAddress() unconditionally coerces dotted-quad IPv6 (including non-mapped 2001:db8::a.b.c.d, 64:ff9b::a.b.c.d, ::a.b.c.d, and invalid 1:2:3:4:5:6::1.2.3.4) into IPv4, causing matches against IPv4 CIDRs and misses against their own IPv6 CIDRs (including ::ffff:0:0/96)',
+        reference: 'ortexx/ip-cidr index.js:178,182-184 (reproduces on 4.0.2 & master; no open issue/PR)',
+      }
+    }
+
+    // Known upstream: cross-family isInSubnet via ip-address@9.0.5 (CVE-2026-101912 / #53)
+    if (ev.crossFamily && res.status === 'match') {
       return {
         bucket: 'known-upstream',
-        ruleId: 'ip-address-permissive-zone-parsing',
-        summary: 'ip-cidr@4.0.2 inherits ip-address@9.0.5 permissive IPv6 zone regex (accepts empty "%" and arbitrary zone chars)',
-        reference: 'ortexx/ip-cidr#53 + beaugunderson/ip-address CVE-2026-111997 / GHSA-rxp7-6hxx-x8q5',
+        ruleId: 'ip-cidr-cross-family-isinsubnet',
+        summary:
+          'ip-cidr@4.0.2 inherits ip-address@9.0.5 cross-family isInSubnet() bug (e.g. ::1 in 0.0.0.0/0, 0a00::1 in 10.0.0.0/8, 127.0.0.1 in ::/0)',
+        reference: 'ortexx/ip-cidr#53 (PR #52/#54) + beaugunderson/ip-address CVE-2026-101912 / GHSA-j6r3-76f7-8jcv',
       }
+    }
+
+    if (
+      ev.cidr.ok &&
+      !ev.ip.ok &&
+      (ev.ip.code === 'empty-zone-id' || ev.ip.code === 'invalid-zone-id') &&
+      res.status !== 'invalid-ip'
+    ) {
+      return IP_ADDRESS_PERMISSIVE_ZONE_CLASSIFICATION
     }
 
     if (ev.zonedIpv6) {
@@ -1461,24 +1630,32 @@ export function classifyDisagreement(
       }
     }
 
-    // Candidate novel: >4-hex-digit IPv6 hextets accepted
-    if (!ev.ip.ok && isOverlongIpv6Hextet(ipInput)) {
+    // Candidate novel: >4-hex-digit IPv6 hextets accepted (in IP or CIDR position)
+    if (
+      (!ev.ip.ok && isOverlongIpv6Hextet(ipInput)) ||
+      (!ev.cidr.ok && isOverlongIpv6Hextet(cidrInput))
+    ) {
       return {
         bucket: 'candidate-novel-correctness-drift',
         ruleId: 'cidr-matcher-v6-overlong-hextet',
         summary:
-          'cidr-matcher (ip6addr@0.2.5) accepts >4-hex-digit IPv6 groups (e.g. 2001:00db8::1, 00001::1) with no field.length <= 4 check',
+          'cidr-matcher (ip6addr@0.2.5) accepts >4-hex-digit IPv6 groups (e.g. 2001:00db8::1, 00001::1, 2001:00db8::/32) with no field.length <= 4 check',
         reference: 'TritonDataCenter/node-ip6addr ip6addr.js:615-621 (reproduces on 0.2.5 & master; no upstream issue)',
       }
     }
 
-    // Candidate novel: zero-length :: accepted
-    if (!ev.ip.ok && ev.ip.code === 'double-colon-zero-expansion') {
+    // Candidate novel: zero-length :: accepted (in IP or CIDR position)
+    if (
+      (!ev.ip.ok && ev.ip.code === 'double-colon-zero-expansion') ||
+      (!ev.cidr.ok &&
+        ev.cidr.code === 'invalid-address' &&
+        ev.cidr.addressError === 'double-colon-zero-expansion')
+    ) {
       return {
         bucket: 'candidate-novel-correctness-drift',
         ruleId: 'cidr-matcher-v6-zero-length-double-colon',
         summary:
-          'cidr-matcher (ip6addr@0.2.5) accepts zero-length "::" (1:2:3:4:5:6:7::8) in violation of RFC 4291 §2.2',
+          'cidr-matcher (ip6addr@0.2.5) accepts zero-length "::" (1:2:3:4:5:6:7::8, 1:2:3:4:5:6:7::8/64) in violation of RFC 4291 §2.2',
         reference: 'TritonDataCenter/node-ip6addr ip6addr.js:639-649 (reproduces on 0.2.5 & master; no upstream issue)',
       }
     }
@@ -1683,6 +1860,79 @@ function compareCrossRuntimeOracles(
         }
         if (go.ipCanonical !== ev.ip.ip.canonical) {
           threeWayCanonicalFormattingMismatches += 1
+        }
+      }
+    }
+
+    // Reverse invalid-IP rejection parity:
+    // Whenever our pure BigInt oracle rejects a non-zoned IP (excluding invalid/empty
+    // zone syntax covered by documented Boundary #5), neither Python nor Go may
+    // unexpectedly accept it.
+    if (
+      !ev.ip.ok &&
+      !ev.zonedIpv6 &&
+      ev.ip.code !== 'invalid-zone-id' &&
+      ev.ip.code !== 'empty-zone-id'
+    ) {
+      if (py && py.ipValid) {
+        pythonStrictParityMismatches += 1
+        if (unexpectedOracleMismatches.length < 20) {
+          unexpectedOracleMismatches.push({
+            caseId: c.id,
+            ip: c.ip,
+            cidr: c.cidr,
+            oracle: 'python',
+            detail: `unexpected Python ipValid=true on invalid IP (${ev.ip.code}): pyCanon=${String(py.ipCanonical)}`,
+          })
+        }
+      }
+      if (go && go.ipValid) {
+        goStrictParityMismatches += 1
+        if (unexpectedOracleMismatches.length < 20) {
+          unexpectedOracleMismatches.push({
+            caseId: c.id,
+            ip: c.ip,
+            cidr: c.cidr,
+            oracle: 'go',
+            detail: `unexpected Go ipValid=true on invalid IP (${ev.ip.code}): goCanon=${String(go.ipCanonical)}`,
+          })
+        }
+      }
+    }
+
+    // Reverse invalid-CIDR rejection parity:
+    // Go net/netip must reject every invalid CIDR; Python ipaddress must reject
+    // every invalid CIDR outside the documented boundaries (#2 zoned CIDR,
+    // #3 leading-zero prefix, #4 bare IP or dotted mask, or permissive zoned bare IP).
+    if (!ev.cidr.ok) {
+      if (go && go.cidrValid) {
+        goStrictParityMismatches += 1
+        if (unexpectedOracleMismatches.length < 20) {
+          unexpectedOracleMismatches.push({
+            caseId: c.id,
+            ip: c.ip,
+            cidr: c.cidr,
+            oracle: 'go',
+            detail: `unexpected Go cidrValid=true on invalid CIDR (${ev.cidr.code}): goCidr=${String(go.cidrCanonical)}`,
+          })
+        }
+      }
+      const inDocumentedPythonCidrBoundary =
+        ev.cidr.code === 'zone-not-allowed-in-cidr' ||
+        isLeadingZeroCidrPrefix(c.cidr) ||
+        isBareIpString(c.cidr) ||
+        isDottedMaskCidr(c.cidr) ||
+        hasInvalidOrTrailingIpv6ZoneInCidr(c.cidr)
+      if (!inDocumentedPythonCidrBoundary && py && py.maskedCidrValid) {
+        pythonStrictParityMismatches += 1
+        if (unexpectedOracleMismatches.length < 20) {
+          unexpectedOracleMismatches.push({
+            caseId: c.id,
+            ip: c.ip,
+            cidr: c.cidr,
+            oracle: 'python',
+            detail: `unexpected Python maskedCidrValid=true on invalid CIDR (${ev.cidr.code}): pyCidr=${String(py.maskedCidrCanonical)}`,
+          })
         }
       }
     }
@@ -1904,13 +2154,6 @@ export async function buildCidrDifferentialReport(
       if (b.totalCount !== a.totalCount) return b.totalCount - a.totalCount
       return a.ruleId.localeCompare(b.ruleId)
     })
-
-  // Reference check to keep unused-import linting happy and expose RFC 6874 URI probe tagging
-  const pct25Tagged = allCases.filter((c) => {
-    const p = parseIpStrict(c.ip)
-    return p.ok && isPct25EncodedZoneCandidate(p.ip.zoneId)
-  }).length
-  void pct25Tagged
 
   return {
     name: 'cidr-ip-differential',

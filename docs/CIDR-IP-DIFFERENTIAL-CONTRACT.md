@@ -61,18 +61,20 @@ and exact `BigInt` bitmask arithmetic immune to 32-bit JS shift wraparound on
 ### Tier 2 — Batched Cross-Runtime Stdlib Oracles (`lib/ip-cross-runtime-oracles.ts` & `lib/oracles/netip_oracle.go`)
 
 Each external oracle executes in a **single JSON stdin/stdout batch** per
-harness run (`maxBuffer: 50 MiB`; Go executed offline with `GOPROXY=off`,
-`GOSUMDB=off`, `GOTOOLCHAIN=local`, `timeoutMs: 30_000`) and degrades gracefully
-to `{ status: 'unavailable', version, reason, results: null }` if the runtime,
+harness run (`maxBuffer: 50 MiB`; Go executed strictly offline with
+`GOPROXY=off`, `GOSUMDB=off`, `GOTOOLCHAIN=local`, `GOWORK=off` in both
+detection and execution, `timeoutMs: 30_000`) and degrades gracefully to
+`{ status: 'unavailable', version, reason, results: null }` if the runtime,
 source file, or build cache is unavailable.
 
 #### Five Verified Python 3.12 `ipaddress` vs Go 1.24 `net/netip` Oracle Boundaries
 
 Across `1,515` strict non-zoned valid pairs (`1,309` canonical + `206` host-bit
-CIDRs) in the default corpus, `lib/ip-math-oracle.ts`, Python `3.12.16`
-`ipaddress`, and Go `1.24.3` `net/netip` achieve **0 unexpected mismatches**
-(and **0 canonical formatting mismatches**). Outside that strict core, Python
-and Go intentionally diverge on five verified boundaries:
+CIDRs) — plus bidirectional reverse invalid-input rejection parity across all
+`2,221` corpus pairs — `lib/ip-math-oracle.ts`, Python `3.12.16` `ipaddress`,
+and Go `1.24.3` `net/netip` achieve **0 unexpected mismatches** (and **0
+canonical formatting mismatches**). Outside that strict core, Python and Go
+intentionally diverge on five verified boundaries:
 
 | # | Input / Boundary | Strict `BigInt` Oracle | Python 3.12 `ipaddress` | Go 1.24 `net/netip` |
 |---|---|---|---|---|
@@ -92,8 +94,8 @@ parsed 128-bit `BigInt` equality when Python `< 3.11.4`.)*
 |---|---|---|---|
 | `ipaddr.js` | `2.5.0` | `cjs-require` | Separates valid cross-family `.match()` throw (`crossFamilyThrow: true`) from `invalid-ip`; isolates `IPv4.isIPv4` `#222` throw in auxiliary probe. |
 | `netmask` | `2.1.2` | `cjs-require` | Separates `new Netmask(cidr)` failure from `.contains(ip)` failure (`threwInContains: true`, exposing unshipped `#62`/`PR #63`). |
-| `ip-cidr` | `4.0.2` | `esm-dynamic-import` | ESM-only (`#47`); checks `IPCIDR.isValidAddress(ip)` when `contains(ip)` returns `false` to separate swallowed invalid-IP from `no-match`. |
-| `cidr-matcher` | `2.1.1` | `cjs-require` | Uses public `Matcher` API only (does not import transitive `ip6addr`); notes `invalidIpSwallowed: true` per `node-cidr-matcher#16`. |
+| `ip-cidr` | `4.0.2` | `esm-dynamic-import` | ESM-only (`#47`); checks `IPCIDR.isValidAddress(ip)` when `contains(ip)` returns `false` to separate swallowed invalid-IP (`invalidIpSwallowed: true`) from `no-match`. |
+| `cidr-matcher` | `2.1.1` | `cjs-require` | Uses public `Matcher` API only (does not import transitive `ip6addr`); notes `mayHaveSwallowedInvalidIp: true` on `no-match` per `node-cidr-matcher#16`. |
 | `range_check` | `4.1.0` | `esm-dynamic-import` | Loads `./dist/index.mjs` via TS-safe dynamic `import()` to avoid `range_check#46` (`require("ip6")` on Node `< 20.19`); invokes `inRange()` directly inside `try/catch` without gating behind `isRange()`/`isIP()`. |
 
 **Input Length Safety Cap:** Every adapter and corpus generator enforces
@@ -115,7 +117,7 @@ Every evaluation across the `221` curated cases (13 boundary categories) and
   agreement** (`0` disagreements) and **100% 3-way oracle parity**. Preserved in
   [NULL-RESULTS.md](../NULL-RESULTS.md).
 
-### Bucket 2 — `documented-dialect` (`1,645` evaluations)
+### Bucket 2 — `documented-dialect` (`1,616` evaluations)
 Intentional, documented, or cross-ecosystem specification choices:
 - **Masked non-canonical CIDR host bits (`822`):** `ipaddr.js` (`#144`),
   `netmask`, `cidr-matcher`, and `range_check` accept host-bit CIDRs
@@ -127,23 +129,30 @@ Intentional, documented, or cross-ecosystem specification choices:
 - **BSD `inet_aton` non-canonical IPv4 (`174` IP + `18` CIDR):** `ipaddr.js`
   and `netmask` (`#45`) document `inet_aton` octal/hex/shorthand IPv4 parsing
   (`range_check.isRange` inherits `ipaddr.parseCIDR`).
-- **`ip-address@9.0.5` zoned CIDR acceptance (`84`):** `ip-cidr` accepts
-  `fe80::%eth0/64` via `ip-address@9.0.5` (also accepted by Python `ipaddress`).
 - **`cidr-matcher` (`ip6addr`) unified `::ffff:0:0/96` IPv4 space (`76`):**
   Embeds bare IPv4 inside `::ffff:0:0/96` (`node-ip6addr#5`, `#7`), so
   `::ffff:127.0.0.1` matches `127.0.0.0/8` and `127.0.0.1` matches `::/0`.
+- **`ip-address@9.0.5` zoned CIDR acceptance (`62`):** `ip-cidr` accepts valid
+  RFC 6874 zoned CIDRs (`fe80::%eth0/64`) via `ip-address@9.0.5` (also accepted
+  by Python `ipaddress`).
 - **Zoned IPv6 containment ignores zone (`59`):** `ipaddr.js`, `netmask`,
   `ip-cidr`, and `range_check` match `fe80::1%eth0` in `fe80::/10` (aligning
   with Python `ipaddress`, diverging from Go `net/netip`).
-- **`netmask` bare-IP / dotted-netmask constructors (`56`)** and
-  **`range_check` bare-IP exact match (`1`).**
 - **`cidr-matcher` (`ip6addr`) `::ffff:`-only dotted-quad guard (`40`):**
   Rejects valid RFC 4291 §2.2 non-mapped embedded IPv4 (`::127.0.0.1`,
   `2001:db8::1.2.3.4`, `64:ff9b::127.0.0.1`).
+- **`ip-address` permissive zone suffix parsing (`35`):** `beaugunderson/ip-address`
+  (`src/ipv6.ts:150-156` / commit `ec80fcd`) deliberately accepts any
+  non-newline suffix after `%` (including empty `%`, spaces, extra `%`, and
+  trailing `%zone` after `/prefix`) even on `10.7.7` `main` (`CVE-2026-111997`
+  fixed only quadratic regex backtracking while explicitly preserving existing
+  zone parsing).
 - **`ip-cidr#16` IPv4-mapped unwrapping for IPv4 CIDRs (`32`):** Intentionally
   unwraps valid dotted `::ffff:a.b.c.d` when matching IPv4 CIDRs.
+- **`netmask` bare-IP / dotted-netmask constructors (`14`)** and
+  **`range_check` bare-IP exact match (`1`).**
 
-### Bucket 3 — `known-upstream` (`851` evaluations)
+### Bucket 3 — `known-upstream` (`845` evaluations)
 Correctness defects already tracked, fixed on unreleased upstream `main`/`master`,
 or closed `NOT_PLANNED` upstream:
 - **`ipaddr.js@2.5.0` (and inherited by `range_check@4.1.0`):**
@@ -176,21 +185,24 @@ or closed `NOT_PLANNED` upstream:
   - `ortexx/ip-cidr#53` (`PR #52`/`#54`) + `beaugunderson/ip-address`
     `CVE-2026-101912` (`GHSA-j6r3-76f7-8jcv`): cross-family `isInSubnet()`
     matches (`127.0.0.1` in `::/0`, `::1` in `0.0.0.0/0`, `0a00::1` in `10.0.0.0/8`) (`22`).
-  - `ortexx/ip-cidr#53` + `CVE-2026-111997`: permissive `ip-address@9.0.5`
-    zone parsing accepting `fe80::1%` and invalid zone chars (`13`).
+  - `ortexx/ip-cidr#53` (`PR #52`/`#54`) + `beaugunderson/ip-address` commit
+    `56368cb` (`CVE-2026-69192` / `GHSA-mwp4-54f8-5fhr`, fixed in
+    `ip-address@10.3.1`, `src/ipv6.ts:140-145`): stacked IPv6 subnet suffixes
+    (`2001:db8::/32/64` accepted as `/64`) (`7`).
 - **`cidr-matcher@2.1.1` (`ip6addr@0.2.5`):**
   - `TritonDataCenter/node-ip6addr#3` (open) + `pracucci/node-cidr-matcher#16`:
     no IPv6 zone support; `.contains()` swallows parse errors as `false` (`17`).
 
-### Bucket 4 — `candidate-novel-correctness-drift` (`608` evaluations across 4 unfiled clusters)
+### Bucket 4 — `candidate-novel-correctness-drift` (`644` evaluations across 4 unfiled clusters)
 Reproduces live on BOTH the installed npm version AND upstream `main`/`master`
 with zero matching upstream issues or PRs found as of `2026-12-06` (nothing
 submitted upstream):
 
-1. **`netmask@2.1.2` (`217` evaluations — `rs/node-netmask` `master` `lib/netmask6.ts` & `lib/netmask4.ts`):**
-   - `netmask-v6-unconditional-zone-strip` (`97`): `netmask6.ts:7-10` strips
-     from `%` onward unconditionally, accepting zone IDs in CIDRs
-     (`fe80::1%eth0/64`), empty `%` (`fe80::1%`), and invalid zone characters.
+1. **`netmask@2.1.2` (`259` evaluations — `rs/node-netmask` `master` `lib/netmask6.ts` & `lib/netmask4.ts`):**
+   - `netmask-v6-unconditional-zone-strip` (`139`): `netmask6.ts:7-10` strips
+     from `%` onward unconditionally, accepting zone IDs in CIDRs (including
+     slashed `fe80::1%eth0/64` and bare `fe80::1%eth0`), empty `%` (`fe80::1%`),
+     and invalid zone characters.
    - `netmask-v6-unvalidated-parseint-hextet` (`61`): `netmask6.ts:54`
      `parseInt(g, 16)` accepts `2001:db8::1g`, `0x1`, `-0`, `+1`, ` 1`, trailing
      space/`\n` (`'::1 '`, `'::1\n'`), and `2001:db8:0:0:0:0:0:1g/32`.
@@ -217,17 +229,17 @@ submitted upstream):
      `ip6.normalize()` outside `try/catch`, throwing uncaught
      `Error: Invalid address` on `::ffff:127.0.0.1`, `::127.0.0.1`, and
      `fe80::1%eth0` (adjacent to `elgs/ip6#3`).
-3. **`ip-cidr@4.0.2` (`148` evaluations — `ortexx/ip-cidr` `master` `index.js:160,164-166`):**
-   - `ip-cidr-ipv6-embedded-v4-coercion` (`113`): unconditionally coerces
+3. **`ip-cidr@4.0.2` (`142` evaluations — `ortexx/ip-cidr` `master` `index.js:178,182-184`):**
+   - `ip-cidr-ipv6-embedded-v4-coercion` (`114`): unconditionally coerces
      dotted-quad IPv6 (including non-mapped `2001:db8::1.2.3.4`,
-     `64:ff9b::127.0.0.1`, `::127.0.0.1`, and invalid `1:2:3:4:5:6::1.2.3.4`)
-     into IPv4 — matching IPv4 CIDRs and missing their own IPv6 CIDRs (including
-     `::ffff:127.0.0.1` missing `::ffff:0:0/96` and `::ffff:7f00:0/104`!).
+     `64:ff9b::127.0.0.1`, `::127.0.0.1`, zoned `::ffff:127.0.0.1%eth0`, and
+     invalid `1:2:3:4:5:6::1.2.3.4`) into IPv4 — matching IPv4 CIDRs and
+     missing their own IPv6 CIDRs (including `::ffff:127.0.0.1` missing
+     `::ffff:0:0/96` and `::ffff:7f00:0/104`!).
    - `ip-cidr-ipv6-dotted-cidr-corruption` (`28`): valid IPv6 dotted-quad CIDRs
      either throw (`::ffff:1.0.0.0/104`), collapse to IPv4 `/32`
      (`::ffff:10.0.0.0/104` → `10.0.0.0/32`, `size = 1`), or become IPv4
      (`2001:db8::1.2.3.0/24` → `1.2.3.0/24`).
-   - `ip-cidr-ipv6-multi-slash-cidr` (`7`): accepts `2001:db8::/32/64` as `/64`.
 4. **`cidr-matcher@2.1.1` / `ip6addr@0.2.5` (`52` evaluations — `TritonDataCenter/node-ip6addr` `master` `ip6addr.js`):**
    - `cidr-matcher-leading-zero-decimal-ipv4` (`39`): `ip6addr.js:625` calls
      `jsprim.parseInteger(field, { base: 10, allowSign: false })`, parsing

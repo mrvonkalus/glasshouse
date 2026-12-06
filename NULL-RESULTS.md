@@ -120,14 +120,19 @@ total pairs / `11,105` library evaluations)
    canonical IPv4 (`/0`–`/32`) and pure-hex IPv6 (`/0`–`/128`) pairs across
    uppercase/expanded/compressed forms with canonical zero host bits and no
    zone IDs or cross-family/embedded-IPv4 edge cases.
-3. **Extreme prefix boundaries (`17` curated pairs):** `/0`, `/1`, `/31`, `/32`,
-   `/64`, `/127`, `/128` across IPv4 and IPv6 (including `0.0.0.0/0`,
-   `255.255.255.255/32`, `::/0`, `::/128`, `ffff:...:ffff/128`).
+3. **Extreme prefix boundaries (`17` curated pairs):** `/0`, `/1`, `/32`,
+   `/128` across IPv4 and IPv6 (`15` canonical pairs including `0.0.0.0/0`,
+   `255.255.255.255/32`, `::/0`, `::/128`, `ffff:...:ffff/128` plus `2`
+   host-bit `/0` cases `10.0.0.1/0` and `2001:db8::1/0`, reaching `17/17`
+   inter-library agreement; `/31`, `/64`, and `/127` are covered in item 1
+   above).
 4. **Three-way oracle parity (`1,515` strict non-zoned valid pairs — `1,309`
-   canonical + `206` host-bit CIDRs):** Pure `BigInt` oracle vs Python `3.12.16`
+   canonical + `206` host-bit CIDRs — plus reverse invalid-input rejection
+   parity across all `2,221` pairs):** Pure `BigInt` oracle vs Python `3.12.16`
    `ipaddress` vs Go `1.24.3` `net/netip` across canonical formatting (including
    RFC 5952 §5 `::ffff:a.b.c.d` and §4.2 leftmost tie-break), `isCanonicalNetwork`,
-   and strict/masked containment.
+   strict/masked containment, and invalid-input rejection outside the five
+   documented oracle boundaries.
 
 ## Results — 0 disagreements across canonical baseline & 3-way oracle core
 

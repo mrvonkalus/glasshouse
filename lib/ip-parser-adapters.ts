@@ -35,6 +35,7 @@ export interface AdapterMetadata {
   crossFamilyThrow?: boolean
   threwInContains?: boolean
   invalidIpSwallowed?: boolean
+  mayHaveSwallowedInvalidIp?: boolean
   threwUncaught?: boolean
   inputLengthCapExceeded?: boolean
   isRange?: boolean
@@ -467,14 +468,16 @@ function createCidrMatcherAdapter(): IpParserAdapter {
       }
 
       // Public API only (do NOT import transitive ip6addr): Matcher.contains()
-      // catches parse errors internally and returns false (node-cidr-matcher#16).
+      // catches parse errors internally and returns false (node-cidr-matcher#16),
+      // so a no-match result cannot distinguish a valid miss from a swallowed
+      // invalid IP without invoking internal dependencies.
       try {
         const matched = matcher.contains(ip)
         return {
           status: matched ? 'match' : 'no-match',
           value: matched,
           error: null,
-          metadata: matched ? undefined : { invalidIpSwallowed: true },
+          metadata: matched ? undefined : { mayHaveSwallowedInvalidIp: true },
         }
       } catch (err) {
         return {

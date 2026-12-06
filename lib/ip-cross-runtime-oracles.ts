@@ -1,7 +1,7 @@
 // Batched cross-runtime CIDR/IP oracle runners for Python stdlib `ipaddress`
 // and Go stdlib `net/netip` (single JSON stdin/stdout batch per invocation).
 
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 
@@ -153,17 +153,60 @@ function formatExecError(err: unknown): string {
   return String(err)
 }
 
+function buildOfflineGoEnv(baseEnv?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  // Preserve host GOCACHE and CGO_ENABLED while enforcing strictly offline
+  // compilation and isolating from ambient GOTOOLCHAIN / GOWORK / go.mod leaks.
+  return {
+    ...(baseEnv ?? process.env),
+    GOPROXY: 'off',
+    GOSUMDB: 'off',
+    GOTOOLCHAIN: 'local',
+    GOWORK: 'off',
+  }
+}
+
+function isRegularFile(filePath: string): boolean {
+  try {
+    return fs.statSync(filePath).isFile()
+  } catch {
+    return false
+  }
+}
+
+function resolveDetectTimeoutMs(timeoutMs: number | undefined): number {
+  return timeoutMs !== undefined ? Math.min(5_000, timeoutMs) : 5_000
+}
+
 export function detectPython(options: PythonOracleOptions = {}): RuntimeDetectionResult {
   const pythonBin = options.pythonBin ?? 'python3'
   const env = options.env ?? process.env
+  const timeout = resolveDetectTimeoutMs(options.timeoutMs)
   try {
-    const out = execFileSync(pythonBin, ['--version'], {
+    const res = spawnSync(pythonBin, ['--version'], {
       encoding: 'utf8',
-      timeout: 5_000,
+      timeout,
       stdio: ['ignore', 'pipe', 'pipe'],
       env,
     })
-    const version = out.trim()
+    if (res.error) {
+      return {
+        available: false,
+        version: null,
+        reason: formatExecError(res.error),
+      }
+    }
+    if (res.status !== 0) {
+      const errMsg =
+        (res.stderr && res.stderr.trim().length > 0 ? res.stderr.trim().split(/\r?\n/)[0] : '') ||
+        (res.stdout && res.stdout.trim().length > 0 ? res.stdout.trim().split(/\r?\n/)[0] : '') ||
+        `python3 --version exited with status ${String(res.status)}`
+      return {
+        available: false,
+        version: null,
+        reason: errMsg,
+      }
+    }
+    const version = (res.stdout ?? '').trim() || (res.stderr ?? '').trim()
     if (version.length > 0) {
       return { available: true, version, reason: null }
     }
@@ -183,11 +226,12 @@ export function detectPython(options: PythonOracleOptions = {}): RuntimeDetectio
 
 export function detectGo(options: GoOracleOptions = {}): RuntimeDetectionResult {
   const goBin = options.goBin ?? 'go'
-  const env = options.env ?? process.env
+  const env = buildOfflineGoEnv(options.env)
+  const timeout = resolveDetectTimeoutMs(options.timeoutMs)
   try {
     const out = execFileSync(goBin, ['version'], {
       encoding: 'utf8',
-      timeout: 5_000,
+      timeout,
       stdio: ['ignore', 'pipe', 'pipe'],
       env,
     })
@@ -211,37 +255,42 @@ export function detectGo(options: GoOracleOptions = {}): RuntimeDetectionResult 
 
 export function resolveGoOraclePath(options: GoOracleOptions = {}): string | null {
   const env = options.env ?? process.env
+  const baseCwd = path.resolve(options.cwd ?? process.cwd())
 
   // 1. Explicit override: never silently fall back if caller named a path.
   if (options.oraclePath !== undefined) {
-    const explicit = path.resolve(options.oraclePath)
-    return fs.existsSync(explicit) ? explicit : null
+    const trimmed = options.oraclePath.trim()
+    if (trimmed.length === 0) {
+      return null
+    }
+    const explicit = path.resolve(baseCwd, trimmed)
+    return isRegularFile(explicit) ? explicit : null
   }
 
   // 2. Environment variable override: explicit, no silent fallback.
   const envOverride = env.GLASSHOUSE_NETIP_ORACLE_PATH?.trim()
   if (envOverride && envOverride.length > 0) {
-    const resolvedEnv = path.resolve(envOverride)
-    return fs.existsSync(resolvedEnv) ? resolvedEnv : null
+    const resolvedEnv = path.resolve(baseCwd, envOverride)
+    return isRegularFile(resolvedEnv) ? resolvedEnv : null
   }
 
   // 3. Direct source layout: lib/oracles/netip_oracle.go beside lib/*.ts
   const besideSource = path.resolve(__dirname, 'oracles', 'netip_oracle.go')
-  if (fs.existsSync(besideSource)) {
+  if (isRegularFile(besideSource)) {
     return besideSource
   }
 
   // 4. Compiled .build/lib/ layout relative to repo root
   const fromBuildLib = path.resolve(__dirname, '..', '..', 'lib', 'oracles', 'netip_oracle.go')
-  if (fs.existsSync(fromBuildLib)) {
+  if (isRegularFile(fromBuildLib)) {
     return fromBuildLib
   }
 
   // 5. Bounded upward walk from cwd (handles isolated verifier tsc --outDir builds)
-  let cur = path.resolve(options.cwd ?? process.cwd())
+  let cur = baseCwd
   for (let depth = 0; depth <= MAX_CWD_WALK_UP; depth++) {
     const candidate = path.join(cur, 'lib', 'oracles', 'netip_oracle.go')
-    if (fs.existsSync(candidate)) {
+    if (isRegularFile(candidate)) {
       return candidate
     }
     const parent = path.dirname(cur)
@@ -352,13 +401,7 @@ export function runGoNetipOracleBatch(
   const goBin = options.goBin ?? 'go'
   const timeout = options.timeoutMs ?? DEFAULT_GO_TIMEOUT_MS
   const maxBuffer = options.maxBufferBytes ?? DEFAULT_MAX_BUFFER_BYTES
-  // Preserve host GOCACHE and CGO_ENABLED while enforcing strictly offline compilation.
-  const goEnv: NodeJS.ProcessEnv = {
-    ...(options.env ?? process.env),
-    GOPROXY: 'off',
-    GOSUMDB: 'off',
-    GOTOOLCHAIN: 'local',
-  }
+  const goEnv = buildOfflineGoEnv(options.env)
 
   try {
     const raw = execFileSync(goBin, ['run', oraclePath], {

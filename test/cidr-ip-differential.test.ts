@@ -1,6 +1,8 @@
 'use strict'
 
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import {
@@ -30,6 +32,7 @@ import {
   isWithinInputLengthCap,
   loadIpParserAdapters,
   runAuxiliaryApiProbes,
+  type AdapterContainmentResult,
   type IpParserAdapter,
   type ParserLibraryId,
 } from '../lib/ip-parser-adapters'
@@ -37,6 +40,8 @@ import {
   DEFAULT_FUZZ_COUNT,
   DEFAULT_FUZZ_SEED,
   buildCidrDifferentialReport,
+  buildCuratedMatrix,
+  classifyDisagreement,
   generateSeededFuzzCases,
   renderCompactJson,
   renderMarkdown,
@@ -507,10 +512,16 @@ test('ip-parser-adapters: dual-ESM loader, version resolution, <= 128 char cap, 
   assert.equal(ipCidrNoMatch.status, 'no-match')
   assert.equal(ipCidrNoMatch.value, false)
 
-  // cidr-matcher public API metadata notes invalidIpSwallowed per #16
+  // cidr-matcher public API metadata notes mayHaveSwallowedInvalidIp per #16
+  // (keeping invalidIpSwallowed exclusively on ip-cidr where isValidAddress() proves it)
   const matcherMiss = byId.get('cidr-matcher')!.contains('not-an-ip', '10.0.0.0/8')
   assert.equal(matcherMiss.status, 'no-match')
-  assert.equal(matcherMiss.metadata?.invalidIpSwallowed, true)
+  assert.equal(matcherMiss.metadata?.mayHaveSwallowedInvalidIp, true)
+  assert.equal(matcherMiss.metadata?.invalidIpSwallowed, undefined)
+  const matcherValidMiss = byId.get('cidr-matcher')!.contains('192.168.1.1', '10.0.0.0/8')
+  assert.equal(matcherValidMiss.status, 'no-match')
+  assert.equal(matcherValidMiss.metadata?.mayHaveSwallowedInvalidIp, true)
+  assert.equal(matcherValidMiss.metadata?.invalidIpSwallowed, undefined)
 
   // range_check un-gated inRange() exposes isRangeContradiction and captures uncaught throws
   const rcEmptyMask = byId.get('range_check')!.contains('192.168.1.1', '10.0.0.0/')
@@ -553,9 +564,11 @@ test('cidr-ip-differential: live regression witnesses for known-upstream and all
   assert.equal(netmaskA.contains('2001:db9::1', '2001:db8::/0x10').status, 'match')
 
   // ip-cidr@4.0.2 #53 / ip-address@9.0.5 CVE-2026-101912 cross-family isInSubnet
+  // & commit 56368cb / CVE-2026-69192 / GHSA-mwp4-54f8-5fhr stacked IPv6 subnet suffixes
   assert.equal(ipCidrA.contains('127.0.0.1', '::/0').status, 'match')
   assert.equal(ipCidrA.contains('::1', '0.0.0.0/0').status, 'match')
   assert.equal(ipCidrA.contains('0a00::1', '10.0.0.0/8').status, 'match')
+  assert.equal(ipCidrA.contains('2001:db8::1', '2001:db8::/32/64').status, 'match')
 
   // --- Candidate-novel Cluster 1: netmask@2.1.2 (reproduces on npm & master) ---
   assert.equal(netmaskA.contains('2001:db8::1g', '2001:db8::/32').status, 'match')
@@ -577,7 +590,6 @@ test('cidr-ip-differential: live regression witnesses for known-upstream and all
   assert.equal(ipCidrA.contains('::ffff:10.0.0.1', '::ffff:10.0.0.0/104').status, 'no-match')
   assert.equal(ipCidrA.contains('::ffff:1.2.3.4', '::ffff:1.0.0.0/104').status, 'invalid-cidr')
   assert.equal(ipCidrA.contains('1.2.3.4', '2001:db8::1.2.3.0/24').status, 'match')
-  assert.equal(ipCidrA.contains('2001:db8::1', '2001:db8::/32/64').status, 'match')
 
   // --- Candidate-novel Cluster 3: range_check@4.1.0 (reproduces on 4.1.0 & master) ---
   for (const badCidr of ['10.0.0.0/', '10.0.0.0/-1', '10.0.0.0/abc', '10.0.0.0/8abc']) {
@@ -695,4 +707,379 @@ test('cidr-ip-differential: full harness determinism, 0 canonical drift, 0 uncla
   )
   assert.ok(md.includes(`| \`unclassified\` | 0 |`))
   assert.ok(md.includes(`| \`candidate-novel-correctness-drift\` | ${report1.taxonomyCounts.candidateNovelCorrectnessDrift} |`))
+})
+
+// ============================================================================
+// 7. Cross-Runtime Go Offline Isolation, Path Hardening & Detect Timeout Tests
+// ============================================================================
+
+test('ip-cross-runtime-oracles: Go offline isolation (go.mod 1.99.0 + GOWORK), path hardening, and detect timeout/stderr', () => {
+  const repoRoot = process.cwd()
+  const oracleGo = resolveGoOraclePath({ cwd: repoRoot })
+  const sample = [{ ip: '10.0.0.1', cidr: '10.0.0.0/8' }]
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'glasshouse-cidr-xrt-'))
+  const origCwd = process.cwd()
+  try {
+    // 1. resolveGoOraclePath() rejects empty/whitespace and directories (no silent fallback)
+    assert.equal(resolveGoOraclePath({ oraclePath: '' }), null)
+    assert.equal(resolveGoOraclePath({ oraclePath: '   ' }), null)
+    assert.equal(resolveGoOraclePath({ oraclePath: tmpDir }), null)
+    assert.equal(resolveGoOraclePath({ oraclePath: repoRoot }), null)
+    assert.equal(
+      resolveGoOraclePath({
+        env: { ...process.env, GLASSHOUSE_NETIP_ORACLE_PATH: tmpDir },
+      }),
+      null
+    )
+
+    // Empty batch with empty or directory oraclePath MUST return unavailable
+    const emptyEmptyPath = runGoNetipOracleBatch([], { oraclePath: '' })
+    assert.equal(emptyEmptyPath.status, 'unavailable')
+    assert.equal(emptyEmptyPath.oraclePath, null)
+    assert.equal(emptyEmptyPath.results, null)
+
+    const emptyDirPath = runGoNetipOracleBatch([], { oraclePath: tmpDir })
+    assert.equal(emptyDirPath.status, 'unavailable')
+    assert.equal(emptyDirPath.oraclePath, null)
+    assert.equal(emptyDirPath.results, null)
+
+    // 2. Relative options.oraclePath and GLASSHOUSE_NETIP_ORACLE_PATH respect options.cwd
+    if (oracleGo !== null) {
+      process.chdir(tmpDir)
+      assert.equal(
+        resolveGoOraclePath({ oraclePath: 'lib/oracles/netip_oracle.go', cwd: repoRoot }),
+        oracleGo
+      )
+      assert.equal(
+        resolveGoOraclePath({
+          env: { ...process.env, GLASSHOUSE_NETIP_ORACLE_PATH: 'lib/oracles/netip_oracle.go' },
+          cwd: repoRoot,
+        }),
+        oracleGo
+      )
+      process.chdir(origCwd)
+    }
+
+    // 3. detectGo() and runGoNetipOracleBatch() stay strictly offline inside a newer
+    // go.mod directory (go 1.99.0) and under ambient GOWORK / GOTOOLCHAIN leaks.
+    if (detectGo().available && oracleGo !== null) {
+      const futureModDir = path.join(tmpDir, 'future_gomod')
+      fs.mkdirSync(futureModDir, { recursive: true })
+      fs.writeFileSync(path.join(futureModDir, 'go.mod'), 'module future_mod\n\ngo 1.99.0\n', 'utf8')
+
+      process.chdir(futureModDir)
+      const detFuture = detectGo({
+        env: { ...process.env, GOTOOLCHAIN: 'go1.99.0', GOWORK: '/nonexistent/go.work' },
+      })
+      assert.equal(detFuture.available, true, `detectGo failed inside go.mod 1.99.0: ${detFuture.reason}`)
+      assert.ok(detFuture.version !== null && detFuture.version.includes('go'))
+
+      const batchFuture = runGoNetipOracleBatch(sample, {
+        oraclePath: oracleGo,
+        env: { ...process.env, GOTOOLCHAIN: 'go1.99.0', GOWORK: '/nonexistent/go.work' },
+      })
+      assert.equal(
+        batchFuture.status,
+        'available',
+        `runGoNetipOracleBatch failed inside go.mod 1.99.0 + GOWORK: ${batchFuture.status === 'unavailable' ? batchFuture.reason : ''}`
+      )
+      if (batchFuture.status === 'available') {
+        assert.equal(batchFuture.results.length, 1)
+        assert.equal(batchFuture.results[0].maskedContains, true)
+      }
+      process.chdir(origCwd)
+    }
+
+    // 4. detectPython() captures stderr --version and honors caller options.timeoutMs
+    if (process.platform !== 'win32') {
+      const stderrPy = path.join(tmpDir, 'stderr_py.sh')
+      fs.writeFileSync(stderrPy, '#!/bin/sh\necho "Python 3.12.16" >&2\n', { mode: 0o755 })
+      const stderrDet = detectPython({ pythonBin: stderrPy })
+      assert.equal(stderrDet.available, true)
+      assert.equal(stderrDet.version, 'Python 3.12.16')
+
+      const slowBin = path.join(tmpDir, 'slow_bin.sh')
+      fs.writeFileSync(slowBin, '#!/bin/sh\nsleep 2\necho "Python 3.12.16"\n', { mode: 0o755 })
+      const t0 = Date.now()
+      const slowPy = detectPython({ pythonBin: slowBin, timeoutMs: 120 })
+      const elapsedPy = Date.now() - t0
+      assert.equal(slowPy.available, false)
+      assert.ok(elapsedPy < 1_500, `detectPython ignored timeoutMs: took ${elapsedPy}ms`)
+
+      const t1 = Date.now()
+      const slowGo = detectGo({ goBin: slowBin, timeoutMs: 120 })
+      const elapsedGo = Date.now() - t1
+      assert.equal(slowGo.available, false)
+      assert.ok(elapsedGo < 1_500, `detectGo ignored timeoutMs: took ${elapsedGo}ms`)
+    }
+  } finally {
+    process.chdir(origCwd)
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+  }
+})
+
+// ============================================================================
+// 8. Direct classifyDisagreement() Unit Tests (Provenance, Precedence, Symmetry, Safety)
+// ============================================================================
+
+test('cidr-ip-differential: direct classifyDisagreement() provenance, precedence, symmetry, and catch-all safety', async () => {
+  const adapters = await loadIpParserAdapters()
+  const byId = new Map<ParserLibraryId, IpParserAdapter>(adapters.map((a) => [a.id, a]))
+
+  const expectRule = (
+    lib: ParserLibraryId,
+    ip: string,
+    cidr: string,
+    expectedBucket: string,
+    expectedRuleId: string
+  ) => {
+    const res = byId.get(lib)!.contains(ip, cidr)
+    const cls = classifyDisagreement(lib, res, evaluateContainment(ip, cidr))
+    assert.equal(
+      cls.bucket,
+      expectedBucket,
+      `${lib} (${ip}, ${cidr}) expected bucket ${expectedBucket}, got ${cls.bucket}/${cls.ruleId}`
+    )
+    assert.equal(
+      cls.ruleId,
+      expectedRuleId,
+      `${lib} (${ip}, ${cidr}) expected rule ${expectedRuleId}, got ${cls.bucket}/${cls.ruleId}`
+    )
+    return cls
+  }
+
+  // Finding 1: ip-cidr-ipv6-multi-slash-cidr is known-upstream (56368cb / CVE-2026-69192 / ip-cidr#53)
+  const multiCls = expectRule(
+    'ip-cidr',
+    '2001:db8::1',
+    '2001:db8::/32/64',
+    'known-upstream',
+    'ip-cidr-ipv6-multi-slash-cidr'
+  )
+  assert.ok(multiCls.reference.includes('56368cb'))
+  assert.ok(multiCls.reference.includes('CVE-2026-69192'))
+
+  // Finding 2: exact ortexx/ip-cidr index.js:178,182-184 citations (never off-by-18 160,164-166)
+  const coerceCls = expectRule(
+    'ip-cidr',
+    '::ffff:127.0.0.1',
+    '::ffff:0:0/96',
+    'candidate-novel-correctness-drift',
+    'ip-cidr-ipv6-embedded-v4-coercion'
+  )
+  assert.ok(coerceCls.reference.includes('index.js:178,182-184'))
+  assert.ok(!coerceCls.reference.includes('160,164-166'))
+  const dottedCidrCls = expectRule(
+    'ip-cidr',
+    '::ffff:10.0.0.1',
+    '::ffff:10.0.0.0/104',
+    'candidate-novel-correctness-drift',
+    'ip-cidr-ipv6-dotted-cidr-corruption'
+  )
+  assert.ok(dottedCidrCls.reference.includes('index.js:178,182-184'))
+
+  // Finding 3: ip-address-permissive-zone-parsing precedence & documented-dialect ec80fcd attribution
+  for (const [ip, cidr] of [
+    ['fe80::1%', 'fe80::/10'],
+    ['fe80::3%foo%bar', 'fe80::1%eth0/64'],
+    ['fe80::b6%', 'fe80::%eth0/64'],
+    ['10.0.0.1', 'fe80::1%/64'],
+    ['10.0.0.1', 'fe80::1%eth 0/64'],
+    ['10.0.0.1', '2001:db8::1/64%eth0'],
+  ] as const) {
+    const cls = expectRule(
+      'ip-cidr',
+      ip,
+      cidr,
+      'documented-dialect',
+      'ip-address-permissive-zone-parsing'
+    )
+    assert.ok(cls.reference.includes('ec80fcd'))
+    assert.ok(cls.reference.includes('src/ipv6.ts:150-156'))
+  }
+  // Valid RFC 6874 zoned CIDR with valid IP stays ip-address-zoned-cidr-acceptance
+  expectRule(
+    'ip-cidr',
+    'fe80::1',
+    'fe80::%eth0/64',
+    'documented-dialect',
+    'ip-address-zoned-cidr-acceptance'
+  )
+
+  // Finding 4: ip-cidr CIDR-level precedence over ip-cidr-ipv6-embedded-v4-coercion
+  expectRule(
+    'ip-cidr',
+    '::ffff:253.101.165.159',
+    '2001:db8::/32/64',
+    'known-upstream',
+    'ip-cidr-ipv6-multi-slash-cidr'
+  )
+  expectRule(
+    'ip-cidr',
+    '::ffff:127.0.0.1',
+    '2001:db8::/032',
+    'documented-dialect',
+    'leading-zero-cidr-prefix-dialect'
+  )
+  expectRule(
+    'ip-cidr',
+    '::ffff:127.0.0.1',
+    '2001:db8::1/32',
+    'known-upstream',
+    'ip-cidr-non-canonical-host-bits'
+  )
+  expectRule(
+    'ip-cidr',
+    '::ffff:127.0.0.1',
+    'fe80::%eth0/64',
+    'documented-dialect',
+    'ip-address-zoned-cidr-acceptance'
+  )
+  expectRule(
+    'ip-cidr',
+    '::ffff:127.0.0.1',
+    '10.0.0.5/8',
+    'known-upstream',
+    'ip-cidr-non-canonical-host-bits'
+  )
+
+  // Finding 5a: C134 coercion miss on zoned ::ffff:a.b.c.d%eth0 vs IPv6 CIDR is NOT credited as agreement
+  expectRule(
+    'ip-cidr',
+    '::ffff:127.0.0.1%eth0',
+    '::ffff:7f00:0/104',
+    'candidate-novel-correctness-drift',
+    'ip-cidr-ipv6-embedded-v4-coercion'
+  )
+  const curatedOnly = await buildCidrDifferentialReport({
+    fuzzCount: 0,
+    skipExternalOracles: true,
+  })
+  const curatedCoercion = curatedOnly.ruleSummaries.find(
+    (r) => r.ruleId === 'ip-cidr-ipv6-embedded-v4-coercion'
+  )
+  assert.ok(curatedCoercion)
+  // Includes C134 (::ffff:127.0.0.1%eth0 vs ::ffff:7f00:0/104) alongside the 20 non-zoned curated coercion cases
+  assert.equal(curatedCoercion.curatedCount, 21)
+
+  // Finding 5b: netmask bare-zoned CIDR & invalid-zone IP precedence over bare-IP dialect
+  for (const [ip, cidr] of [
+    ['fe80::81%', 'fe80::1%eth0'],
+    ['fe80::26%foo%bar', 'fe80::1%eth0'],
+    ['fe80::1', 'fe80::1%eth0'],
+    ['fe80::1%eth0', 'fe80::1%eth0'],
+  ] as const) {
+    expectRule(
+      'netmask',
+      ip,
+      cidr,
+      'candidate-novel-correctness-drift',
+      'netmask-v6-unconditional-zone-strip'
+    )
+  }
+
+  // Finding 6: CIDR-position symmetry for malformed IPv6
+  expectRule(
+    'cidr-matcher',
+    '2001:db8::1',
+    '2001:00db8::/32',
+    'candidate-novel-correctness-drift',
+    'cidr-matcher-v6-overlong-hextet'
+  )
+  expectRule(
+    'cidr-matcher',
+    '1:2:3:4::1',
+    '1:2:3:4:5:6:7::8/64',
+    'candidate-novel-correctness-drift',
+    'cidr-matcher-v6-zero-length-double-colon'
+  )
+  expectRule(
+    'netmask',
+    '1:2:3:4::1',
+    '1:2:3:4:5:6:7::8/64',
+    'candidate-novel-correctness-drift',
+    'netmask-v6-zero-length-double-colon'
+  )
+  expectRule(
+    'netmask',
+    '2001:db8::1',
+    '2001:00db8::/32',
+    'candidate-novel-correctness-drift',
+    'netmask-v6-unvalidated-parseint-hextet'
+  )
+
+  // Finding 5c & 6: synthetic malformed inputs MUST return unclassified (never swept by catch-alls)
+  const fakeMatch: AdapterContainmentResult = { status: 'match', value: true, error: null }
+  const fakeRangeCheckMiss: AdapterContainmentResult = {
+    status: 'no-match',
+    value: false,
+    error: null,
+    metadata: { isRange: false, isIP: true },
+  }
+  const syntheticUnclassified: Array<[ParserLibraryId, AdapterContainmentResult, string, string]> = [
+    ['ipaddr.js', fakeMatch, '999.0.0.1', '10.0.0.0/8'],
+    ['ipaddr.js', fakeMatch, '256.0.0.1', '10.0.0.0/8'],
+    ['ipaddr.js', fakeMatch, '10.0.0.1', '10.0.0.0/99'],
+    ['ipaddr.js', fakeMatch, '10.0.0.1', '256.0.0.0/8'],
+    ['netmask', fakeMatch, '256.0.0.1', '10.0.0.0/8'],
+    ['netmask', fakeMatch, '10.0.0.1', '256.0.0.0/8'],
+    ['netmask', fakeMatch, '10.0.0.1', '10.0.0.0/99'],
+    ['range_check', fakeMatch, 'fe80::1%eth 0', 'fe80::/10'],
+    ['range_check', fakeMatch, '256.0.0.1', '10.0.0.0/8'],
+    ['range_check', fakeRangeCheckMiss, '192.168.1.1', '10.0.0.0/0x10'],
+  ]
+  for (const [lib, fakeRes, ip, cidr] of syntheticUnclassified) {
+    const cls = classifyDisagreement(lib, fakeRes, evaluateContainment(ip, cidr))
+    assert.equal(
+      cls.bucket,
+      'unclassified',
+      `Expected unclassified for synthetic ${lib} (${ip}, ${cidr}), got ${cls.bucket}/${cls.ruleId}`
+    )
+  }
+})
+
+// ============================================================================
+// 9. Multi-Seed Fuzzer Regression (Zero Unclassified & Zero Multi-Slash Promotion)
+// ============================================================================
+
+test('cidr-ip-differential: multi-seed fuzzer (seeds 1, 42, 99999) has 0 unclassified and 0 multi-slash coercion misclassifications', async () => {
+  const adapters = await loadIpParserAdapters()
+  const ipCidrAdapter = adapters.find((a) => a.id === 'ip-cidr')!
+  const curated = buildCuratedMatrix()
+
+  for (const seed of [1, 42, 99999]) {
+    const fuzzCount = 2000
+    const report = await buildCidrDifferentialReport({
+      seed,
+      fuzzCount,
+      skipExternalOracles: true,
+    })
+    assert.equal(report.taxonomyCounts.unclassified, 0, `seed=${seed} had unclassified`)
+    assert.equal(report.canonicalCoreBaseline.combinedDisagreements, 0, `seed=${seed} had canonical drift`)
+
+    const multiRule = report.ruleSummaries.find((r) => r.ruleId === 'ip-cidr-ipv6-multi-slash-cidr')
+    assert.ok(multiRule, `seed=${seed} missing ip-cidr-ipv6-multi-slash-cidr`)
+    assert.equal(multiRule.bucket, 'known-upstream')
+
+    // Explicitly verify every 2001:db8::/32/64 case (including ::ffff:a.b.c.d pairs
+    // like seed=1 F1870, seed=42 F0112, seed=99999 F1361) classifies as known-upstream
+    // ip-cidr-ipv6-multi-slash-cidr and NEVER as ip-cidr-ipv6-embedded-v4-coercion.
+    const allCases = [...curated, ...generateSeededFuzzCases(seed, fuzzCount)]
+    let multiSlashChecked = 0
+    for (const c of allCases) {
+      if (c.cidr === '2001:db8::/32/64') {
+        multiSlashChecked += 1
+        const res = ipCidrAdapter.contains(c.ip, c.cidr)
+        const cls = classifyDisagreement('ip-cidr', res, evaluateContainment(c.ip, c.cidr))
+        assert.equal(cls.bucket, 'known-upstream', `seed=${seed} ${c.id} (${c.ip}, ${c.cidr})`)
+        assert.equal(
+          cls.ruleId,
+          'ip-cidr-ipv6-multi-slash-cidr',
+          `seed=${seed} ${c.id} (${c.ip}, ${c.cidr}) misclassified as ${cls.ruleId}`
+        )
+      }
+    }
+    assert.ok(multiSlashChecked >= 5, `seed=${seed} expected >=5 multi-slash checks, got ${multiSlashChecked}`)
+  }
 })
