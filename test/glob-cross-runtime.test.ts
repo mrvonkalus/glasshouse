@@ -3,6 +3,14 @@
 export {}
 
 const assert: typeof import('node:assert/strict') = require('node:assert/strict')
+const fs = require('node:fs') as typeof import('node:fs') & {
+  globSync?: (
+    pattern: string | string[],
+    options?: { cwd?: string; withFileTypes?: boolean }
+  ) => Array<string | import('node:fs').Dirent>
+}
+const os: typeof import('node:os') = require('node:os')
+const path: typeof import('node:path') = require('node:path')
 const test: typeof import('node:test') = require('node:test')
 
 type BucketCount = {
@@ -146,6 +154,7 @@ const {
   buildCrossRuntimeReport,
   renderMarkdown,
   renderCompactJson,
+  maxGlobUpwardDepth,
 } = require('../harnesses/glob-cross-runtime') as {
   buildCrossRuntimeReport: (options?: {
     coreSeed?: number
@@ -155,6 +164,7 @@ const {
   }) => CrossRuntimeReport
   renderMarkdown: (report: CrossRuntimeReport) => string
   renderCompactJson: (report: CrossRuntimeReport) => string
+  maxGlobUpwardDepth: (pattern: string) => number
 }
 
 const report = buildCrossRuntimeReport()
@@ -285,4 +295,131 @@ test('cross-runtime report generation and Markdown/JSON export are deterministic
   assert.deepEqual(JSON.parse(json), report)
   assert.match(markdown, /Shared normalized core convergence/)
   assert.match(markdown, /picomatch#207/)
+})
+
+test('maxGlobUpwardDepth computes worst-case parent traversal across globstars and separators', () => {
+  assert.equal(maxGlobUpwardDepth(''), 0)
+  assert.equal(maxGlobUpwardDepth('.'), 0)
+  assert.equal(maxGlobUpwardDepth('**'), 0)
+  assert.equal(maxGlobUpwardDepth('f/**'), 0)
+  assert.equal(maxGlobUpwardDepth('./f/**'), 0)
+  assert.equal(maxGlobUpwardDepth('d/../f/**'), 0)
+  assert.equal(maxGlobUpwardDepth('../**'), 1)
+  assert.equal(maxGlobUpwardDepth('../**/**'), 1)
+  assert.equal(maxGlobUpwardDepth('**/../!(x)'), 1)
+  assert.equal(maxGlobUpwardDepth('..\\**'), 1)
+  assert.equal(maxGlobUpwardDepth('d/../../..'), 2)
+  assert.equal(maxGlobUpwardDepth('a/b/../../../..'), 2)
+  assert.equal(maxGlobUpwardDepth('../../..'), 3)
+})
+
+test('keeps generated fs.globSync probes inside a private enclosing directory away from sibling tmpdir files', () => {
+  if (typeof fs.globSync !== 'function') {
+    return
+  }
+
+  const fakeTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'glasshouse-tmpdir-probe-'))
+  const envKeys = ['TMPDIR', 'TMP', 'TEMP'] as const
+  const savedEnv = new Map<string, string | undefined>()
+  for (const key of envKeys) {
+    savedEnv.set(key, process.env[key])
+  }
+  const originalGlobSync = fs.globSync
+
+  try {
+    fs.mkdirSync(path.join(fakeTmp, 'unrelated-sibling'), { recursive: true })
+    fs.writeFileSync(path.join(fakeTmp, 'unrelated-sibling', 'sentinel.txt'), 'sibling', 'utf8')
+    fs.writeFileSync(path.join(fakeTmp, 'sentinel-root.txt'), 'root', 'utf8')
+
+    // Non-vacuity check: a direct child of fakeTmp leaks sibling files under '../**'
+    const unisolatedCwd = path.join(fakeTmp, 'unisolated-cwd')
+    fs.mkdirSync(unisolatedCwd, { recursive: true })
+    const unisolatedLeak = originalGlobSync.call(fs, '../**', { cwd: unisolatedCwd }) as string[]
+    assert.ok(unisolatedLeak.some(entry => entry.includes('sentinel-root.txt')))
+    assert.ok(unisolatedLeak.some(entry => entry.includes('unrelated-sibling')))
+    fs.rmSync(unisolatedCwd, { recursive: true, force: true })
+
+    process.env.TMPDIR = fakeTmp
+    process.env.TMP = fakeTmp
+    process.env.TEMP = fakeTmp
+
+    let callCount = 0
+    const observedPatterns = new Set<string>()
+    const violations: string[] = []
+    const fakeTmpPrefix = fakeTmp.endsWith(path.sep) ? fakeTmp : `${fakeTmp}${path.sep}`
+
+    fs.globSync = ((
+      pattern: string | string[],
+      options?: { cwd?: string; withFileTypes?: boolean }
+    ) => {
+      callCount++
+      const patterns = Array.isArray(pattern) ? pattern : [pattern]
+      for (const p of patterns) observedPatterns.add(p)
+
+      const results = originalGlobSync.call(fs, pattern, options)
+      const cwd = options?.cwd
+      if (typeof cwd !== 'string' || !cwd.startsWith(fakeTmpPrefix)) {
+        violations.push(`cwd escaped fakeTmp: ${String(cwd)}`)
+        return results
+      }
+
+      const firstSegment = path.relative(fakeTmp, cwd).split(path.sep)[0]
+      const sandboxRoot = path.join(fakeTmp, firstSegment)
+      const sandboxPrefix = `${sandboxRoot}${path.sep}`
+
+      for (const item of results) {
+        const entryName = typeof item === 'string' ? item : item.name
+        if (entryName.includes('unrelated-sibling') || entryName.includes('sentinel')) {
+          violations.push(`leaked sibling entry ${entryName} via ${patterns.join(',')}`)
+        }
+        if (typeof item === 'string') {
+          const resolved = path.resolve(cwd, item)
+          if (!resolved.startsWith(sandboxPrefix)) {
+            violations.push(
+              `resolved entry ${resolved} escaped sandboxRoot ${sandboxRoot} via ${patterns.join(',')}`
+            )
+          }
+        } else {
+          const parentPath =
+            typeof (item as { parentPath?: unknown }).parentPath === 'string'
+              ? (item as { parentPath: string }).parentPath
+              : cwd
+          const resolved = path.resolve(parentPath, item.name)
+          if (!resolved.startsWith(sandboxPrefix)) {
+            violations.push(
+              `dirent ${resolved} escaped sandboxRoot ${sandboxRoot} via ${patterns.join(',')}`
+            )
+          }
+        }
+      }
+
+      return results
+    }) as typeof fs.globSync
+
+    const probed = buildCrossRuntimeReport({ coreDraws: 20, fsSeed: 808, fsDraws: 4000 })
+
+    assert.ok(callCount >= 1810)
+    assert.equal(observedPatterns.has('../**'), true)
+    assert.equal(observedPatterns.has('../**/**'), true)
+    assert.equal(observedPatterns.has('**/../!(x)'), true)
+    assert.equal(observedPatterns.has('../../..'), true)
+    assert.deepEqual(violations, [])
+
+    assert.equal(probed.fsGlobSoundness.status, 'available')
+    assert.equal(probed.fsGlobSoundness.uniquePatterns, 1810)
+    assert.equal(probed.fsGlobSoundness.regularFileTrailingGlobstar.count, 13)
+    assert.equal(probed.fsGlobSoundness.regularFileTrailingGlobstar.shrunkAllToCanonical, true)
+    assert.equal(probed.fsGlobSoundness.trailingSlashViolations.nonDirSymlinks, 18)
+  } finally {
+    fs.globSync = originalGlobSync
+    for (const key of envKeys) {
+      const prior = savedEnv.get(key)
+      if (prior === undefined) {
+        delete process.env[key]
+      } else {
+        process.env[key] = prior
+      }
+    }
+    fs.rmSync(fakeTmp, { recursive: true, force: true })
+  }
 })
