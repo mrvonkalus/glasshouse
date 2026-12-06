@@ -297,7 +297,7 @@ test('cross-runtime report generation and Markdown/JSON export are deterministic
   assert.match(markdown, /picomatch#207/)
 })
 
-test('maxGlobUpwardDepth computes worst-case parent traversal across globstars and separators', () => {
+test('maxGlobUpwardDepth computes worst-case parent traversal across globstars, separators, braces, and bracket-folded dots', () => {
   assert.equal(maxGlobUpwardDepth(''), 0)
   assert.equal(maxGlobUpwardDepth('.'), 0)
   assert.equal(maxGlobUpwardDepth('**'), 0)
@@ -311,6 +311,24 @@ test('maxGlobUpwardDepth computes worst-case parent traversal across globstars a
   assert.equal(maxGlobUpwardDepth('d/../../..'), 2)
   assert.equal(maxGlobUpwardDepth('a/b/../../../..'), 2)
   assert.equal(maxGlobUpwardDepth('../../..'), 3)
+
+  // Brace expansion & absolute-branch escapes
+  assert.equal(maxGlobUpwardDepth('{..,a}/**'), 1)
+  assert.equal(maxGlobUpwardDepth('{..,../..}/**'), 2)
+  assert.equal(maxGlobUpwardDepth('{..,../..}/{..,../..}/f'), 4)
+  assert.equal(maxGlobUpwardDepth('{.,a}/../../../../f'), 4)
+  assert.equal(maxGlobUpwardDepth('{a,}/..'), Infinity)
+  assert.equal(maxGlobUpwardDepth('{/,a}etc/hosts'), Infinity)
+  assert.equal(maxGlobUpwardDepth('{a,b}\\..\\..\\f'), 1)
+
+  // Bracket-folded dot segments (while keeping negated brackets & extglobs intact)
+  assert.equal(maxGlobUpwardDepth('[.][.]/[.][.]/[.][.]/[.][.]/**'), 4)
+  assert.equal(maxGlobUpwardDepth('[.-.][.-.]/f'), 1)
+  assert.equal(maxGlobUpwardDepth('[.]/../../../../f'), 4)
+  assert.equal(maxGlobUpwardDepth('.[.]/f'), 1)
+  assert.equal(maxGlobUpwardDepth('[.]./f'), 1)
+  assert.equal(maxGlobUpwardDepth('[!a]/../f'), 0)
+  assert.equal(maxGlobUpwardDepth('!(x)/../f'), 0)
 })
 
 test('keeps generated fs.globSync probes inside a private enclosing directory away from sibling tmpdir files', () => {

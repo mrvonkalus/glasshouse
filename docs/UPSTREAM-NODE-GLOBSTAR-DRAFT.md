@@ -14,7 +14,7 @@
   - `main` (`c305a244ba`): `src/glob/glob_walker.cc` lines `1488–1496` (`VisitDirectory`), `1637–1648` (`IsLiteral(current)`, queueing at `1638–1640`), `1649–1657` (`kProgram`, `else if (entry_is_directory)` at `1654`)
   - `v27.x` (`460a740d9d`): `src/glob/glob_walker.cc` (identical blob: lines `1488–1496`, `1637–1648`, `1649–1657`)
   - `v26.x` (`531c5472f8`): `lib/internal/fs/glob.js` lines `874–885` (sync `#addSubpatterns`) / `1087–1108` (async `#iterateSubpatterns`); dispatch lines `989–1011` (sync) / `1236–1270` (async)
-  - `v24.x` (`a35c0faca1`): `lib/internal/fs/glob.js` lines `543–552` (sync `#addSubpatterns`) / `751–764` (async `#iterateSubpatterns`); dispatch lines `656–678` (sync) / `882–911` (async)
+  - `v24.x` (`a35c0faca1`): `lib/internal/fs/glob.js` lines `543–552` (sync `#addSubpatterns`) / `751–764` (async `#iterateSubpatterns`); dispatch lines `656–678` (sync) / `882–912` (async)
   - `v22.x` (`0368873b92`): `lib/internal/fs/glob.js` lines `404–413` (sync `#addSubpatterns`) / `610–623` (async `#iterateSubpatterns`); dispatch lines `515–537` (sync) / `737–767` (async)
 
 ### Platform
@@ -122,13 +122,14 @@ Two branches interact in both the JS walker (`v22.x`–`v26.x`,
 1. When matching a non-final literal segment (`index != last`), the literal
    branch queues `next_index` without checking `entry_is_directory` (unlike the
    wildcard/program branch directly below it, which guards with
-   `else if (entry_is_directory)` / `else if (entry.isDirectory())`):
+   `else if (entry_is_directory)` in C++, `else if (entry.isDirectory())` on
+   `v22.x`, and `else if (entryIsDirectory)` on `v24.x`/`v26.x`):
    - `main` (`c305a244ba`) / `v27.x` (`460a740d9d`): `src/glob/glob_walker.cc`
      lines `1637–1648` (`IsLiteral(current)`, queueing at lines `1638–1640`) vs
      `kProgram` at lines `1649–1657` (`else if (entry_is_directory)` at line `1654`)
    - `v22.x`–`v26.x`: `lib/internal/fs/glob.js` (`typeof current === 'string'`
      vs `typeof current === 'object'`): `v22.x` lines `515–537` (sync) / `737–767`
-     (async); `v24.x` lines `656–678` / `882–911`; `v26.x` lines `989–1011` /
+     (async); `v24.x` lines `656–678` / `882–912`; `v26.x` lines `989–1011` /
      `1236–1270`
    - Note that single-character non-negated bracket classes such as `[f]/**` are
      folded into a literal segment by optimization (`src/glob/glob_program.cc`

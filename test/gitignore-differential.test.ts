@@ -93,7 +93,43 @@ test('gitignore differential report is deterministic and exports consistent Mark
   }
 })
 
-test('isolates the Git oracle from global core.excludesFile, XDG ignore, and init templates', () => {
+function makeUnisolatedProbeEnv (): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {}
+  for (const [key, value] of Object.entries(process.env)) {
+    if (value === undefined) continue
+    const upper = key.toUpperCase()
+    if (
+      upper === 'GIT_DIR' ||
+      upper === 'GIT_WORK_TREE' ||
+      upper === 'GIT_INDEX_FILE' ||
+      upper === 'GIT_COMMON_DIR' ||
+      upper === 'GIT_CONFIG_PARAMETERS' ||
+      upper === 'GIT_ALLOC_LIMIT' ||
+      upper === 'GIT_TRACE' ||
+      upper === 'GIT_TRACE2_EVENT'
+    ) {
+      continue
+    }
+    env[key] = value
+  }
+  return env
+}
+
+function parseCheckIgnoreVerboseZ (output: string): Map<string, { source: string; pattern: string }> {
+  const fields = output.split('\0')
+  const matches = new Map<string, { source: string; pattern: string }>()
+  for (let i = 0; i + 3 < fields.length; i += 4) {
+    const source = fields[i]
+    const pattern = fields[i + 2]
+    const candidatePath = fields[i + 3]
+    if (candidatePath) {
+      matches.set(candidatePath, { source, pattern })
+    }
+  }
+  return matches
+}
+
+test('isolates the Git oracle from global core.excludesFile, XDG/HOME ignore, init templates, and hostile GIT_* env', () => {
   if (report.status === 'unavailable') {
     return
   }
@@ -107,6 +143,9 @@ test('isolates the Git oracle from global core.excludesFile, XDG ignore, and ini
     'GIT_CONFIG_KEY_0',
     'GIT_CONFIG_VALUE_0',
     'GIT_TEMPLATE_DIR',
+    'GIT_ALLOC_LIMIT',
+    'GIT_TRACE',
+    'GIT_TRACE2_EVENT',
     'XDG_CONFIG_HOME',
     'HOME',
   ] as const
@@ -125,20 +164,27 @@ test('isolates the Git oracle from global core.excludesFile, XDG ignore, and ini
     const homeGitDir = path.join(homeDir, '.config', 'git')
     const gitconfig = path.join(tempRoot, 'gitconfig')
     const emptyGitconfig = path.join(tempRoot, 'empty-gitconfig')
+    const brokenGitconfig = path.join(tempRoot, 'broken-gitconfig')
+    const traceLogPath = path.join(tempRoot, 'leaked-git-trace.log')
     const unisolatedRepo = path.join(tempRoot, 'unisolated-repo')
     const unisolatedXdgRepo = path.join(tempRoot, 'unisolated-xdg-repo')
+    const unisolatedHomeRepo = path.join(tempRoot, 'unisolated-home-repo')
 
     fs.mkdirSync(templateInfoDir, { recursive: true })
     fs.mkdirSync(xdgGitDir, { recursive: true })
     fs.mkdirSync(homeGitDir, { recursive: true })
     fs.mkdirSync(unisolatedRepo, { recursive: true })
     fs.mkdirSync(unisolatedXdgRepo, { recursive: true })
+    fs.mkdirSync(unisolatedHomeRepo, { recursive: true })
 
+    // Use 'aa' (2-char TREE_FILES entry NOT matched by `[!a]`) in template/info/exclude
+    // so Scenario 1 proves both core.excludesFile ('a') and init.templateDir ('aa') leak.
     fs.writeFileSync(globalIgnore, 'a\n', 'utf8')
-    fs.writeFileSync(path.join(templateInfoDir, 'exclude'), 'b\n', 'utf8')
+    fs.writeFileSync(path.join(templateInfoDir, 'exclude'), 'aa\n', 'utf8')
     fs.writeFileSync(path.join(xdgGitDir, 'ignore'), 'c\n', 'utf8')
     fs.writeFileSync(path.join(homeGitDir, 'ignore'), 'ab\n', 'utf8')
     fs.writeFileSync(emptyGitconfig, '', 'utf8')
+    fs.writeFileSync(brokenGitconfig, '[broken\n\tfoo = bar\n', 'utf8')
     fs.writeFileSync(
       gitconfig,
       [
@@ -162,23 +208,36 @@ test('isolates the Git oracle from global core.excludesFile, XDG ignore, and ini
     process.env.GIT_CONFIG_VALUE_0 = globalIgnore
     process.env.XDG_CONFIG_HOME = xdgDir
     process.env.HOME = homeDir
+    delete process.env.GIT_ALLOC_LIMIT
+    delete process.env.GIT_TRACE
+    delete process.env.GIT_TRACE2_EVENT
 
-    // Non-vacuity check: unisolated git MUST leak 'a' (core.excludesFile) and 'b' (init template) under [!a]
-    execFileSync('git', ['init', '-q'], { cwd: unisolatedRepo })
+    // Non-vacuity check: unisolated git MUST leak 'a' (from global-ignore) and
+    // 'aa' (from .git/info/exclude copied via init.templateDir) under `[!a]`.
+    const probeEnv1 = makeUnisolatedProbeEnv()
+    execFileSync('git', ['init', '-q'], { cwd: unisolatedRepo, env: probeEnv1 })
     fs.writeFileSync(path.join(unisolatedRepo, '.gitignore'), '[!a]\n', 'utf8')
     fs.writeFileSync(path.join(unisolatedRepo, 'a'), '', 'utf8')
-    fs.writeFileSync(path.join(unisolatedRepo, 'b'), '', 'utf8')
-    const leaked = new Set(
-      execFileSync('git', ['check-ignore', '--no-index', '--stdin', '-z'], {
+    fs.writeFileSync(path.join(unisolatedRepo, 'aa'), '', 'utf8')
+    const leakedRaw = execFileSync('git', ['check-ignore', '--no-index', '--stdin', '-z'], {
+      cwd: unisolatedRepo,
+      env: probeEnv1,
+      input: 'a\0aa\0',
+      encoding: 'utf8',
+    })
+    assert.equal(leakedRaw, 'a\0aa\0')
+    const leakedAttribution = parseCheckIgnoreVerboseZ(
+      execFileSync('git', ['check-ignore', '-v', '--no-index', '--stdin', '-z'], {
         cwd: unisolatedRepo,
-        input: 'a\0b\0',
+        env: probeEnv1,
+        input: 'a\0aa\0',
         encoding: 'utf8',
       })
-        .split('\0')
-        .filter(Boolean)
     )
-    assert.equal(leaked.has('a'), true)
-    assert.equal(leaked.has('b'), true)
+    assert.equal(path.basename(leakedAttribution.get('a')?.source ?? ''), 'global-ignore')
+    assert.equal(leakedAttribution.get('a')?.pattern, 'a')
+    assert.equal(leakedAttribution.get('aa')?.source, '.git/info/exclude')
+    assert.equal(leakedAttribution.get('aa')?.pattern, 'aa')
 
     const isolated = buildGitignoreReport({ seed: 1111, rulesetsPerCategory: 15 })
     assert.equal(isolated.status, 'available')
@@ -195,12 +254,14 @@ test('isolates the Git oracle from global core.excludesFile, XDG ignore, and ini
     delete process.env.GIT_CONFIG_VALUE_0
     delete process.env.GIT_TEMPLATE_DIR
 
-    execFileSync('git', ['init', '-q', '--template='], { cwd: unisolatedXdgRepo })
+    const probeEnv2 = makeUnisolatedProbeEnv()
+    execFileSync('git', ['init', '-q', '--template='], { cwd: unisolatedXdgRepo, env: probeEnv2 })
     fs.writeFileSync(path.join(unisolatedXdgRepo, '.gitignore'), '\n', 'utf8')
     fs.writeFileSync(path.join(unisolatedXdgRepo, 'c'), '', 'utf8')
     const leakedXdg = new Set(
       execFileSync('git', ['check-ignore', '--no-index', '--stdin', '-z'], {
         cwd: unisolatedXdgRepo,
+        env: probeEnv2,
         input: 'c\0',
         encoding: 'utf8',
       })
@@ -216,6 +277,71 @@ test('isolates the Git oracle from global core.excludesFile, XDG ignore, and ini
     for (const category of isolatedXdg.categories) {
       assert.equal(category.disagreements, 0)
     }
+
+    // Scenario 3: Unshadowed $HOME/.config/git/ignore fallback (XDG_CONFIG_HOME deleted)
+    delete process.env.XDG_CONFIG_HOME
+    process.env.HOME = homeDir
+
+    const probeEnv3 = makeUnisolatedProbeEnv()
+    execFileSync('git', ['init', '-q', '--template='], { cwd: unisolatedHomeRepo, env: probeEnv3 })
+    fs.writeFileSync(path.join(unisolatedHomeRepo, '.gitignore'), '\n', 'utf8')
+    fs.writeFileSync(path.join(unisolatedHomeRepo, 'ab'), '', 'utf8')
+    const leakedHomeAttribution = parseCheckIgnoreVerboseZ(
+      execFileSync('git', ['check-ignore', '-v', '--no-index', '--stdin', '-z'], {
+        cwd: unisolatedHomeRepo,
+        env: probeEnv3,
+        input: 'ab\0',
+        encoding: 'utf8',
+      })
+    )
+    assert.equal(leakedHomeAttribution.get('ab')?.pattern, 'ab')
+    assert.equal(
+      path.resolve(leakedHomeAttribution.get('ab')?.source ?? ''),
+      path.resolve(homeGitDir, 'ignore')
+    )
+
+    const isolatedHome = buildGitignoreReport({ seed: 1111, rulesetsPerCategory: 15 })
+    assert.equal(isolatedHome.status, 'available')
+    assert.equal(isolatedHome.filePathDisagreements, 0)
+    assert.equal(isolatedHome.existingDirCheckIgnoreDisagreements, 0)
+    for (const category of isolatedHome.categories) {
+      assert.equal(category.disagreements, 0)
+    }
+
+    // Scenario 4: Malformed gitconfig + GIT_ALLOC_LIMIT + GIT_TRACE regression for detectGit
+    fs.writeFileSync(path.join(homeDir, '.gitconfig'), '[broken\n\tfoo = bar\n', 'utf8')
+    process.env.GIT_CONFIG_GLOBAL = brokenGitconfig
+    process.env.GIT_ALLOC_LIMIT = 'invalid'
+    process.env.GIT_TRACE = traceLogPath
+
+    const probeEnv4 = makeUnisolatedProbeEnv()
+    assert.throws(() => {
+      execFileSync('git', ['--version'], {
+        env: probeEnv4,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      })
+    })
+    assert.throws(() => {
+      execFileSync('git', ['--version'], {
+        env: { ...probeEnv4, HOME: tempRoot, GIT_CONFIG_GLOBAL: emptyGitconfig, GIT_ALLOC_LIMIT: 'invalid' },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      })
+    })
+    const unisolatedTraceLogPath = path.join(tempRoot, 'unisolated-git-trace.log')
+    execFileSync('git', ['--version'], {
+      env: { ...probeEnv4, HOME: tempRoot, GIT_CONFIG_GLOBAL: emptyGitconfig, GIT_TRACE: unisolatedTraceLogPath },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    assert.equal(fs.existsSync(unisolatedTraceLogPath), true)
+
+    const isolatedHostile = buildGitignoreReport({ seed: 1111, rulesetsPerCategory: 5 })
+    assert.equal(isolatedHostile.status, 'available')
+    assert.equal(isolatedHostile.filePathDisagreements, 0)
+    assert.equal(isolatedHostile.existingDirCheckIgnoreDisagreements, 0)
+    for (const category of isolatedHostile.categories) {
+      assert.equal(category.disagreements, 0)
+    }
+    assert.equal(fs.existsSync(traceLogPath), false)
   } finally {
     for (const key of envKeys) {
       const prior = savedEnv.get(key)

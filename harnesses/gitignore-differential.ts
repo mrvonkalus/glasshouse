@@ -153,9 +153,10 @@ function createIsolatedGitEnv (
   return env
 }
 
-function detectGit (): { available: boolean; version: string | null } {
+function detectGit (gitEnv: NodeJS.ProcessEnv): { available: boolean; version: string | null } {
   try {
     const out = execFileSync('git', ['--version'], {
+      env: gitEnv,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
     }).trim()
@@ -254,17 +255,6 @@ function buildGitignoreReport (options: {
   rulesetsPerCategory?: number
 } = {}): GitignoreDifferentialReport {
   const ignorePkg = require('ignore/package.json') as { version: string }
-  const gitInfo = detectGit()
-
-  if (!gitInfo.available || gitInfo.version === null) {
-    return {
-      name: 'gitignore differential (ignore vs git check-ignore)',
-      status: 'unavailable',
-      reason: 'git executable is unavailable',
-      ignoreVersion: ignorePkg.version,
-    }
-  }
-
   const seed = options.seed ?? 1111
   const perCategory = options.rulesetsPerCategory ?? 100
   const { rnd, int, pick } = makeRand(seed)
@@ -278,6 +268,16 @@ function buildGitignoreReport (options: {
     fs.mkdirSync(emptyHomeDir, { recursive: true })
     fs.writeFileSync(emptyConfigFile, '', 'utf8')
     const gitEnv = createIsolatedGitEnv(emptyHomeDir, emptyConfigFile)
+    const gitInfo = detectGit(gitEnv)
+
+    if (!gitInfo.available || gitInfo.version === null) {
+      return {
+        name: 'gitignore differential (ignore vs git check-ignore)',
+        status: 'unavailable',
+        reason: 'git executable is unavailable',
+        ignoreVersion: ignorePkg.version,
+      }
+    }
 
     execFileSync('git', ['init', '-q', '--template='], { cwd: repoDir, env: gitEnv })
     const infoExclude = path.join(repoDir, '.git', 'info', 'exclude')

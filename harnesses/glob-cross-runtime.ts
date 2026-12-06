@@ -247,17 +247,68 @@ const FS_PATTERN_TOKENS = [
 const MAX_FS_PATTERN_SEGMENTS = 3
 const FS_SANDBOX_WRAPPER_SEGMENTS = ['w1', 'w2', 'w3', 'work'] as const
 
-function maxGlobUpwardDepth (pattern: string): number {
+function isBracketLiteralSegment (segment: string): boolean {
+  return segment.includes('[') && /^(?:\.|\[[^!^\]][^\]]*\])+$/.test(segment)
+}
+
+function maxBranchUpwardDepth (branch: string): number {
+  if (
+    path.isAbsolute(branch) ||
+    path.win32.isAbsolute(branch) ||
+    branch.startsWith('/') ||
+    branch.startsWith('\\')
+  ) {
+    return Infinity
+  }
   let minDepth = 0
   let maxUpward = 0
-  for (const segment of pattern.split(/[\\/]/)) {
+  for (const segment of branch.split(/[\\/]/)) {
     if (segment === '' || segment === '.' || segment === '**') continue
     if (segment === '..') {
       minDepth--
       if (-minDepth > maxUpward) maxUpward = -minDepth
+    } else if (isBracketLiteralSegment(segment)) {
+      if (minimatch('..', segment, { dot: true, nonegate: true, nobrace: true, noext: true })) {
+        minDepth--
+        if (-minDepth > maxUpward) maxUpward = -minDepth
+      } else if (minimatch('.', segment, { dot: true, nonegate: true, nobrace: true, noext: true })) {
+        continue
+      } else {
+        minDepth++
+      }
     } else {
       minDepth++
     }
+  }
+  return maxUpward
+}
+
+function maxGlobUpwardDepth (pattern: string): number {
+  if (
+    path.isAbsolute(pattern) ||
+    path.win32.isAbsolute(pattern) ||
+    pattern.startsWith('/') ||
+    pattern.startsWith('\\')
+  ) {
+    return Infinity
+  }
+  const normalized = pattern.replace(/\\/g, '/')
+  let branches: string[]
+  try {
+    branches = normalized.includes('{')
+      ? minimatch.braceExpand(normalized)
+      : [normalized]
+  } catch {
+    return Infinity
+  }
+  if (branches.length === 0) {
+    return Infinity
+  }
+  let maxUpward = 0
+  for (const branch of branches) {
+    const depth = maxBranchUpwardDepth(branch)
+    if (depth === Infinity) return Infinity
+    if (depth > maxUpward) maxUpward = depth
   }
   return maxUpward
 }
@@ -826,12 +877,7 @@ function runFsGlobSoundness (
       if (seenPatterns.has(pattern)) continue
       seenPatterns.add(pattern)
 
-      if (
-        path.isAbsolute(pattern) ||
-        pattern.startsWith('/') ||
-        pattern.startsWith('\\') ||
-        maxGlobUpwardDepth(pattern) > FS_SANDBOX_WRAPPER_SEGMENTS.length - 1
-      ) {
+      if (maxGlobUpwardDepth(pattern) > FS_SANDBOX_WRAPPER_SEGMENTS.length - 1) {
         throw new Error(`Generated pattern exceeds sandbox nesting depth: ${pattern}`)
       }
 
