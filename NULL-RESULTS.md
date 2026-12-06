@@ -97,3 +97,57 @@ alignment bugs and fixed; both are recorded in `FINDINGS-LOG.md`.
 explicitly as a verified null result (not a universal proof of `gitignore(5)`
 equivalence).
 
+---
+
+# Phase 3 open hunt — CIDR/IP canonical core null result log
+
+**Date:** 2026-12-06
+**Targets:** `ipaddr.js@2.5.0`, `netmask@2.1.2`, `ip-cidr@4.0.2`,
+`cidr-matcher@2.1.1` (`ip6addr@0.2.5`), and `range_check@4.1.0` (`ip6@0.2.13`)
+compared against the pure 32/128-bit `BigInt` strict RFC 4632/4291/5952 oracle
+(`lib/ip-math-oracle.ts`), `Python 3.12.16` `ipaddress`, and `go1.24.3`
+`net/netip`
+**Harness:** `harnesses/cidr-ip-differential.ts` (`seed = 4040`, `221` curated
+cases across 13 boundary categories + `2,000` seeded fuzzer pairs = `2,221`
+total pairs / `11,105` library evaluations)
+
+## Canonical fragments checked
+
+1. **Curated strict RFC 4632 IPv4 & RFC 4291/5952 IPv6 baseline (`26` pairs):**
+   IPv4 `/8`, `/24`, RFC 3021 `/31`, `/32` and IPv6 `/32`, `/48`, `/64`, RFC
+   6164 `/127` network/interior/broadcast/neighbor boundaries.
+2. **Seeded-fuzzer strict canonical core (`920` pairs):** Randomly generated
+   canonical IPv4 (`/0`–`/32`) and pure-hex IPv6 (`/0`–`/128`) pairs across
+   uppercase/expanded/compressed forms with canonical zero host bits and no
+   zone IDs or cross-family/embedded-IPv4 edge cases.
+3. **Extreme prefix boundaries (`17` curated pairs):** `/0`, `/1`, `/31`, `/32`,
+   `/64`, `/127`, `/128` across IPv4 and IPv6 (including `0.0.0.0/0`,
+   `255.255.255.255/32`, `::/0`, `::/128`, `ffff:...:ffff/128`).
+4. **Three-way oracle parity (`1,515` strict non-zoned valid pairs — `1,309`
+   canonical + `206` host-bit CIDRs):** Pure `BigInt` oracle vs Python `3.12.16`
+   `ipaddress` vs Go `1.24.3` `net/netip` across canonical formatting (including
+   RFC 5952 §5 `::ffff:a.b.c.d` and §4.2 leftmost tie-break), `isCanonicalNetwork`,
+   and strict/masked containment.
+
+## Results — 0 disagreements across canonical baseline & 3-way oracle core
+
+- **Curated canonical core (5 npm libraries):** `26 / 26` unanimous agreement (`0` disagreements)
+- **Seeded-fuzzer canonical core (5 npm libraries):** `920 / 920` unanimous agreement (`0` disagreements)
+- **Combined canonical core (5 npm libraries):** `946 / 946` unanimous agreement (`0` disagreements)
+- **Three-way oracle parity (`BigInt` vs Python `3.12.16` vs Go `1.24.3`):**
+  - Python strict/masked parity mismatches: `0 / 1,515`
+  - Go strict/masked parity mismatches: `0 / 1,515`
+  - Three-way canonical formatting mismatches: `0 / 1,515`
+
+## Status
+
+All five npm CIDR/IP libraries agreed `100%` (`946/946`) on strictly canonical
+RFC 4632 IPv4 and RFC 4291/5952 IPv6 containment, and all three independent
+reference oracles achieved `0` mismatches across `1,515` strict non-zoned valid
+pairs. Every drift recorded in `FINDINGS-LOG.md` and
+`docs/CIDR-IP-DIFFERENTIAL-CONTRACT.md` arises strictly outside this canonical
+core (embedded IPv4, `inet_aton` / leading-zero octets, zone IDs, malformed
+CIDR masks, non-hex IPv6 hextets, zero-length `::`, 32-bit overflow, and
+cross-family queries). Retained explicitly as a verified null baseline.
+
+
