@@ -26,6 +26,8 @@ For the complete harness suite and detailed Markdown or compact JSON report:
 npm run verify
 npm run --silent glob:middleware
 npm run --silent glob:middleware:json
+npm run --silent glob:automata
+npm run --silent glob:automata:json
 npm run --silent glob:cross-runtime
 npm run --silent gitignore:diff
 ```
@@ -85,6 +87,7 @@ non-bracket glob disagreements below are retained for exactly that reason.
 | `harnesses/semver-subset.js` | property | 8 unsound `subset()` results, each with a witness version |
 | `harnesses/glob-brackets.js` | differential | 360 disagreements, 294 of them bracket negation |
 | `harnesses/glob-middleware-drift.ts` | downstream differential projection | 190 Type I and 104 Type II route-matching drifts; `{ posix: true }` resolves all 294 |
+| `harnesses/glob-automata-equivalence.ts` | symbolic DFA equivalence (Stage 4) | 1,324 formal checks (`144` corpus patterns × 4 profiles × 2 layers + 22 probes + `minimatch` self-audit), 1,486 empirically verified globally shortest witnesses, 0 internal DFA/matcher mismatches |
 | `harnesses/glob-cross-runtime.ts` | cross-runtime differential + fs soundness | 6,921 core pairs (`1,315/1,315` normalized convergence, `picomatch#207`, Python `[^a]` X-ray); 13 `fs.globSync` regular-file `/**` witnesses all shrunk to `f/**` on `f` (Node >= 22) |
 | `harnesses/gitignore-differential.ts` | oracle differential (`git check-ignore`) | **clean** — 0 disagreements across 33,282 aligned checks |
 | `harnesses/semver-invariants.js` | property | **clean** — 0 new findings |
@@ -237,6 +240,52 @@ normalization contract in
   `git check-ignore --no-index --stdin -z` (`core.ignorecase = false`) across
   brackets, `pinWildcards` multi-stars, escapes, whitespace, multi-rule negation,
   and existing directories—reaching `0` disagreements (see `NULL-RESULTS.md`).
+
+### Symbolic automata equivalence & globally shortest witnesses (Stage 4)
+
+`harnesses/glob-automata-equivalence.ts` implements Stage 4's formal-methods
+upgrade over the explicitly defined regular-plus-lookahead-and-anchor fragment
+in [docs/GLOB-AUTOMATA-FRAGMENT.md](./docs/GLOB-AUTOMATA-FRAGMENT.md)
+(`lib/char-intervals.ts`, `lib/regex-ast.ts`, `lib/symbolic-dfa.ts`,
+`lib/glob-equivalence.ts`) with zero additional npm dependencies:
+
+- **Extended Brzozowski Derivatives + Minterm Partitioning:** Compiles
+  ECMAScript RegExps with positive/negative lookaheads and nested `^`/`$` anchors
+  into minimal DFAs over lossless character-interval congruence classes, running
+  Product Automaton FIFO BFS over selectable Domain DFAs (`D_posix_norm`,
+  `D_segments`, `D_ascii`) to either prove exact language equality over all
+  infinitely many strings in `D` or emit the mathematically shortest,
+  `≺`-minimal Type I and Type II witnesses—cross-verified live against V8
+  `RegExp.prototype.test()` and live `minimatch()` / `picomatch()` (`0` internal
+  mismatches across `1,324` formal checks and `1,486` emitted witnesses).
+- **What formal equivalence reveals beyond the 40k fuzzer (`144` unique corpus patterns on `D_posix_norm`):**
+  - Under `regex-level` `{ posix: true, strictSlashes: true }`, `74/144` patterns
+    (including `[!a]`, also proven on `full-bmp` in 4 minterms) are **formally
+    equivalent** over all strings in `D_posix_norm`.
+  - Under `matcher-faithful` `{ posix: true, strictSlashes: true }`, Type I drops
+    to **0/144** (proving `L(minimatch) ∩ D_posix_norm ⊆ L(picomatch)` across the
+    entire corpus) and `22/144` trailing-`/**` patterns (such as `a/**`) are
+    formally equivalent—while `122/144` remain Type II non-equivalent due to
+    known upstream picomatch behaviors: `input === glob` literal self-matching
+    (`[!a]` → `"[!a]"`, [picomatch #71](https://github.com/micromatch/picomatch/issues/71))
+    and per-segment literal-bracket alternation (`[!a]/[ab]` → `"b/[ab]"`,
+    [picomatch PR #219](https://github.com/micromatch/picomatch/pull/219)).
+  - Targeted probes automatically emit globally shortest witnesses for leading
+    negated-bracket dotfile drift (`[!a]*` → `".a"`, `[!a]b` → `".b"`, `[!a]` on
+    `D_segments` → `"."`; tracked in open
+    [picomatch PR #253](https://github.com/micromatch/picomatch/pull/253)),
+    positive bracket dotfile drift (`[a.]b` → `".b"`), `*.*` fastpath rejection
+    (`"a."`, [picomatch #207](https://github.com/micromatch/picomatch/issues/207)
+    — formally proven equivalent when `{ fastpaths: false }`), `**` newline
+    exclusion (`"\n"`, [picomatch #281](https://github.com/micromatch/picomatch/issues/281)
+    / [PR #215](https://github.com/micromatch/picomatch/pull/215)), and
+    `minimatch` internal `makeRe`-vs-`match()` self-audit drift (`61/144` corpus
+    patterns; tracked in `minimatch` [#124](https://github.com/isaacs/minimatch/issues/124),
+    [#188](https://github.com/isaacs/minimatch/issues/188),
+    [#268](https://github.com/isaacs/minimatch/issues/268)).
+  - Constructs outside the fragment (e.g. `[[:alpha:]]` emitting `\p{...}/u`,
+    lookbehinds, backreferences, `\b`, non-shared options, or state/formula
+    budgets) return explicit structured `out-of-fragment` reasons.
 
 ---
 

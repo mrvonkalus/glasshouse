@@ -111,3 +111,43 @@ normalization contract (`docs/CROSS-RUNTIME-GLOB-CONTRACT.md`).
 
 **Nothing submitted upstream. Nothing posted. No PR opened on external repositories.**
 
+---
+
+# Bug hunt session log — 2026-12-06 (Stage 4: Symbolic Automata Equivalence & Shortest Witness Finder)
+
+Method: formal automata equivalence over the explicitly defined regular-plus-lookahead-and-anchor
+fragment (`docs/GLOB-AUTOMATA-FRAGMENT.md`) using Extended Brzozowski Derivatives, lossless
+character-interval minterm partitioning, selectable Domain DFAs (`D_posix_norm`, `D_segments`,
+`D_ascii`), dual `regex-level` / `matcher-faithful` layers, Product Automaton FIFO BFS for
+globally shortest `≺`-minimal witnesses, and mandatory live V8 `RegExp` + matcher cross-verification
+(`harnesses/glob-automata-equivalence.ts`).
+
+## Scoreboard (Session 3)
+
+| # | Target | Finding (Globally Shortest Witness) | Real? | Novel? |
+|---|---|---|---|---|
+| 12 | `picomatch` 4.0.5 (`{ posix: true, strictSlashes: true }`) | Leading negated brackets match dotfiles under `dot: false`: `[!a]*` → `".a"`, `[!a]b` → `".b"`, `[!a]` on `D_segments` → `"."` (missed by 40k fuzzer; still reproduces on `picomatch` `master`) | **Yes** | **No** — open [picomatch PR #253](https://github.com/micromatch/picomatch/pull/253) (*"fix: do not match dotfiles with a negated bracket at the start of a segment"*) |
+| 13 | `picomatch` 4.0.5 (`{ posix: true, strictSlashes: true }`) | Positive bracket containing `.` (`[a.]b` → `".b"`) and extglob `!(a)` (`{ nonegate: true }` → `".a"`) match dotfiles under `dot: false`, diverging from POSIX/bash/minimatch/`path.posix.matchesGlob` literal-dot rule | Semantic/dialect drift | Tracked adjacent to [picomatch PR #253](https://github.com/micromatch/picomatch/pull/253) (PR #253 explicitly scopes only negated classes `[^...]` and cites picomatch README's *"unless a `.` is in the pattern"* rule) |
+| 14 | `picomatch` 4.0.5 (`{ posix: true, strictSlashes: true }`) | `input === glob` literal self-match (`[!a]` → `"[!a]"`, `\*` → `"\\*"`; `104/144` corpus patterns) and per-segment literal-bracket alternation `(?:\[ab\]\|[ab])` (`[!a]/[ab]` → `"b/[ab]"`; `18/144` corpus patterns) prevent matcher-faithful equivalence even after `{ posix: true, strictSlashes: true }` | **Yes** | **No** — open [picomatch #71](https://github.com/micromatch/picomatch/issues/71) and open [picomatch PR #219](https://github.com/micromatch/picomatch/pull/219) |
+| 15 | `picomatch` 4.0.5 | `**` compiles unflagged `.` without `/s`, rejecting `"\n"` on `D_posix_norm` + line terminators while `minimatch('\n', '**')` returns `true` | **Yes** | **No** — open [picomatch #281](https://github.com/micromatch/picomatch/issues/281) and open [picomatch PR #215](https://github.com/micromatch/picomatch/pull/215) |
+| 16 | `minimatch` 10.2.6 (internal self-audit: `Minimatch.set` vs `minimatch.makeRe`) | `61/144` corpus patterns diverge internally on `D_posix_norm`: trailing `/**` optional group (`a/**` → `"a"`), middle `/**/` `twoStarNoDot` dotfile leak (`*/**/[!a]` → `"a/.a/b"`), multi-globstar `#matchGlobStarBodySections` tail dot check (`**/a/**/.b` → `"a/.b"`), and `**` newline mismatch (`"\n"`) | **Yes** | **No** — documented in `minimatch` source comment (*"It's better to use .match(). This function shouldn't be used, really"*) and closed issues [#124](https://github.com/isaacs/minimatch/issues/124), [#188](https://github.com/isaacs/minimatch/issues/188), [#268](https://github.com/isaacs/minimatch/issues/268) |
+
+## Verification & Epistemic Hygiene Notes (Session 3)
+
+- **PR check prevented a false novelty claim:** Searching only `micromatch/picomatch` issues returned
+  zero hits for leading negated-bracket dotfile matching (`[!a]*` → `".a"`). Checking open PRs
+  immediately surfaced open [picomatch PR #253](https://github.com/micromatch/picomatch/pull/253),
+  plus open PRs `#208` (`#207`), `#215` (`#281`), and `#219` (`#71`).
+- **Soundness verification across the engine:** `1,324` formal equivalence checks (`1,486` emitted
+  witnesses) in `harnesses/glob-automata-equivalence.ts`, `6,000+` seeded `(regex, string)`
+  differential checks against native V8 `RegExp.prototype.test()`, and `8,000+` seeded
+  `(pattern, path)` matcher-faithful checks against live `minimatch()` and `picomatch()` all
+  recorded **0 mismatches**.
+- **Scope boundary preserved:** Formal proofs hold strictly within the selected alphabet `Σ` and
+  Domain DFA `D` for constructs inside `docs/GLOB-AUTOMATA-FRAGMENT.md`. Non-ASCII `/i` folding
+  (`full-bmp` + `/i`), Unicode properties (`[[:alpha:]]`), lookbehinds, backreferences, `\b`,
+  inline modifiers, non-shared options, and budget limits emit structured `out-of-fragment` codes.
+
+**Nothing submitted upstream. Nothing posted. No PR opened on external repositories.**
+
+
