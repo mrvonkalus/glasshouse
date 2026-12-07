@@ -99,7 +99,58 @@ equivalence).
 
 ---
 
-# Phase 3 open hunt — CIDR/IP canonical core null result log
+# Phase 3 — Symbolic Automata formal equivalence proofs (verified zero-drift sets)
+
+**Date:** 2026-12-06
+**Target:** `minimatch@10.2.6` vs `picomatch@4.0.5` over `D_posix_norm`
+(`printable-ascii`, plus `full-bmp` where noted)
+**Harness:** `harnesses/glob-automata-equivalence.ts` (`docs/GLOB-AUTOMATA-FRAGMENT.md`)
+
+Unlike finite fuzzing (which can only report "no counterexample observed"),
+product-automaton emptiness (`L(A) \ L(B) ∩ D = ∅` and `L(B) \ L(A) ∩ D = ∅`)
+yields genuine scoped equivalence proofs across all infinitely many strings in
+`D`:
+
+## Verified equivalence proofs (0 drift across all strings in `D_posix_norm`)
+
+1. **`minimatch` vs `picomatch` Type I direction on corpus (`matcher-faithful`, `{ posix: true }` & `{ posix: true, strictSlashes: true }`):**
+   `0 / 144` corpus patterns have any Type I witness (`L(minimatch) ∩ D_posix_norm ⊆ L(picomatch)`
+   proven for all 144 patterns).
+2. **`matcher-faithful` full two-sided equivalence under `{ posix: true, strictSlashes: true }`:**
+   `22 / 144` corpus patterns (all non-`[!`/`[ab]` trailing-`/**` patterns such as
+   `a/**`, `ab/**`, `*b/**`, `?/**`, `**/*b/**`) are formally proven equivalent over
+   all strings in `D_posix_norm` (`0` Type I, `0` Type II).
+3. **`regex-level` full two-sided equivalence under `{ posix: true, strictSlashes: true }`:**
+   `74 / 144` corpus patterns (including `[!a]`, also proven equivalent over all
+   65,536 UTF-16 code units in `full-bmp` using 4 congruence minterms) are formally
+   proven equivalent at the compiled-regex level on `D_posix_norm` (0 witnesses;
+   distinct from runtime matcher equivalence, where `9 / 70` non-eq regex-level
+   rows are live-verified and `matcher-faithful` isolates `input === glob` drift
+   on those `74` rows).
+4. **Targeted clean controls (`D_posix_norm`):**
+   - `*.*` with `{ posix: true, strictSlashes: true, fastpaths: false }` (`matcher-faithful`):
+     formally equivalent (confirming `picomatch#207` is isolated to `fastpaths`).
+   - Extglobs `@(a|b)`, `?(a)`, `+(a)`, `*(a)` with `{ posix: true, strictSlashes: true }`
+     (`regex-level`): formally equivalent.
+   - `minimatch` internal self-audit (`Minimatch.set` vs `minimatch.makeRe`): `83 / 144`
+     corpus patterns (including `[!a]`) are formally equivalent on `D_posix_norm`.
+5. **Engine soundness verification:** `0` internal DFA-vs-V8 mismatches across
+   `6,000+` seeded `(regex, string)` checks and `0` matcher-faithful mismatches
+   across `20,000+` seeded `(pattern, path)` checks (plus multi-globstar and
+   `D_ascii` regression/fuzz suites) in `test/glob-automata-equivalence.test.ts`.
+
+## Scope limits
+
+Every equivalence proof above is strictly scoped to the declared alphabet `Σ`,
+Domain DFA `D`, option profile, and pinned versions (`minimatch@10.2.6`,
+`picomatch@4.0.5`). Changing the domain (e.g., `D_posix_norm` → `D_segments`
+for `[!a]` → `"."`, or enabling `includeLineTerminators: true` for `**` → `"\n"`)
+or switching layers (`regex-level` → `matcher-faithful` for `[!a]` → `"[!a]"`)
+provably breaks equivalence where the corresponding upstream behavior applies.
+
+---
+
+# Phase 4 open hunt — CIDR/IP canonical core null result log
 
 **Date:** 2026-12-06
 **Targets:** `ipaddr.js@2.5.0`, `netmask@2.1.2`, `ip-cidr@4.0.2`,

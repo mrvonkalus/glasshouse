@@ -11,6 +11,8 @@
     "demo:svg": "npm run build --silent && node .build/demo/render-demo-svg.js",
     "gitignore:diff": "npm run build --silent && node .build/harnesses/gitignore-differential.js",
     "gitignore:diff:json": "npm run build --silent && node .build/harnesses/gitignore-differential.js --json",
+    "glob:automata": "npm run build --silent && node .build/harnesses/glob-automata-equivalence.js",
+    "glob:automata:json": "npm run build --silent && node .build/harnesses/glob-automata-equivalence.js --json",
     "glob:cross-runtime": "npm run build --silent && node .build/harnesses/glob-cross-runtime.js",
     "glob:cross-runtime:json": "npm run build --silent && node .build/harnesses/glob-cross-runtime.js --json",
     "glob:middleware": "npm run build --silent && node .build/harnesses/glob-middleware-drift.js",

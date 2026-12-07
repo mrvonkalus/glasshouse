@@ -126,9 +126,37 @@ const DIR_GLOBSTAR_RULES: ReadonlyArray<readonly string[]> = [
   ['d/*/*'], ['d/*/**'], ['d/**/**'],
 ]
 
-function detectGit (): { available: boolean; version: string | null } {
+function createIsolatedGitEnv (
+  emptyHomeDir: string,
+  emptyConfigFile: string
+): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {}
+  for (const [key, value] of Object.entries(process.env)) {
+    if (value === undefined) continue
+    const upper = key.toUpperCase()
+    if (
+      upper.startsWith('GIT_') ||
+      upper === 'HOME' ||
+      upper === 'USERPROFILE' ||
+      upper === 'XDG_CONFIG_HOME'
+    ) {
+      continue
+    }
+    env[key] = value
+  }
+  env.HOME = emptyHomeDir
+  env.USERPROFILE = emptyHomeDir
+  env.XDG_CONFIG_HOME = emptyHomeDir
+  env.GIT_CONFIG_NOSYSTEM = '1'
+  env.GIT_CONFIG_SYSTEM = emptyConfigFile
+  env.GIT_CONFIG_GLOBAL = emptyConfigFile
+  return env
+}
+
+function detectGit (gitEnv: NodeJS.ProcessEnv): { available: boolean; version: string | null } {
   try {
     const out = execFileSync('git', ['--version'], {
+      env: gitEnv,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
     }).trim()
@@ -140,6 +168,7 @@ function detectGit (): { available: boolean; version: string | null } {
 
 function gitCheckIgnoreBatch (
   repoDir: string,
+  gitEnv: NodeJS.ProcessEnv,
   rules: ReadonlyArray<string>,
   paths: ReadonlyArray<string>
 ): Set<string> {
@@ -147,12 +176,17 @@ function gitCheckIgnoreBatch (
   const input = `${paths.join('\0')}\0`
   let stdout = ''
   try {
-    stdout = execFileSync('git', ['check-ignore', '--no-index', '--stdin', '-z'], {
-      cwd: repoDir,
-      input,
-      encoding: 'utf8',
-      maxBuffer: 20 * 1024 * 1024,
-    })
+    stdout = execFileSync(
+      'git',
+      ['-c', 'core.excludesFile=', '-c', 'core.ignorecase=false', 'check-ignore', '--no-index', '--stdin', '-z'],
+      {
+        cwd: repoDir,
+        env: gitEnv,
+        input,
+        encoding: 'utf8',
+        maxBuffer: 20 * 1024 * 1024,
+      }
+    )
   } catch (error) {
     const err = error as { status?: number; stdout?: string }
     if (err.status === 1) {
@@ -166,6 +200,7 @@ function gitCheckIgnoreBatch (
 
 function evaluateCategory (
   repoDir: string,
+  gitEnv: NodeJS.ProcessEnv,
   id: string,
   label: string,
   rulesets: ReadonlyArray<ReadonlyArray<string>>,
@@ -177,7 +212,7 @@ function evaluateCategory (
   const samples: DiffWitness[] = []
 
   for (const rules of rulesets) {
-    const gitIgnored = gitCheckIgnoreBatch(repoDir, rules, paths)
+    const gitIgnored = gitCheckIgnoreBatch(repoDir, gitEnv, rules, paths)
     const matcher = ignore({ ignorecase: false }).add([...rules])
 
     for (const candidatePath of paths) {
@@ -220,25 +255,37 @@ function buildGitignoreReport (options: {
   rulesetsPerCategory?: number
 } = {}): GitignoreDifferentialReport {
   const ignorePkg = require('ignore/package.json') as { version: string }
-  const gitInfo = detectGit()
-
-  if (!gitInfo.available || gitInfo.version === null) {
-    return {
-      name: 'gitignore differential (ignore vs git check-ignore)',
-      status: 'unavailable',
-      reason: 'git executable is unavailable',
-      ignoreVersion: ignorePkg.version,
-    }
-  }
-
   const seed = options.seed ?? 1111
   const perCategory = options.rulesetsPerCategory ?? 100
   const { rnd, int, pick } = makeRand(seed)
 
-  const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'glasshouse-gitignore-'))
+  const sandboxDir = fs.mkdtempSync(path.join(os.tmpdir(), 'glasshouse-gitignore-'))
+  const repoDir = path.join(sandboxDir, 'repo')
+  const emptyHomeDir = path.join(sandboxDir, 'home')
+  const emptyConfigFile = path.join(sandboxDir, 'empty-gitconfig')
   try {
-    execFileSync('git', ['init', '-q'], { cwd: repoDir })
-    execFileSync('git', ['config', 'core.ignorecase', 'false'], { cwd: repoDir })
+    fs.mkdirSync(repoDir, { recursive: true })
+    fs.mkdirSync(emptyHomeDir, { recursive: true })
+    fs.writeFileSync(emptyConfigFile, '', 'utf8')
+    const gitEnv = createIsolatedGitEnv(emptyHomeDir, emptyConfigFile)
+    const gitInfo = detectGit(gitEnv)
+
+    if (!gitInfo.available || gitInfo.version === null) {
+      return {
+        name: 'gitignore differential (ignore vs git check-ignore)',
+        status: 'unavailable',
+        reason: 'git executable is unavailable',
+        ignoreVersion: ignorePkg.version,
+      }
+    }
+
+    execFileSync('git', ['init', '-q', '--template='], { cwd: repoDir, env: gitEnv })
+    const infoExclude = path.join(repoDir, '.git', 'info', 'exclude')
+    if (fs.existsSync(infoExclude)) {
+      fs.writeFileSync(infoExclude, '', 'utf8')
+    }
+    execFileSync('git', ['config', 'core.ignorecase', 'false'], { cwd: repoDir, env: gitEnv })
+    execFileSync('git', ['config', 'core.excludesFile', ''], { cwd: repoDir, env: gitEnv })
 
     for (const file of TREE_FILES) {
       const full = path.join(repoDir, file)
@@ -326,6 +373,7 @@ function buildGitignoreReport (options: {
     const categories: CategorySummary[] = [
       evaluateCategory(
         repoDir,
+        gitEnv,
         'brackets-files',
         'Bracket expressions on files (ignores)',
         bracketRulesets,
@@ -334,6 +382,7 @@ function buildGitignoreReport (options: {
       ),
       evaluateCategory(
         repoDir,
+        gitEnv,
         'pin-wildcards-files',
         'Multi-wildcard pinWildcards patterns on files (ignores)',
         pinRulesets,
@@ -342,6 +391,7 @@ function buildGitignoreReport (options: {
       ),
       evaluateCategory(
         repoDir,
+        gitEnv,
         'escapes-whitespace-files',
         'Escapes, trailing whitespace, and star runs on files (ignores)',
         escRulesets,
@@ -350,6 +400,7 @@ function buildGitignoreReport (options: {
       ),
       evaluateCategory(
         repoDir,
+        gitEnv,
         'multi-rule-negation-files',
         'Multi-rule negation and parent-dir re-inclusion on files (ignores)',
         multiRulesets,
@@ -358,6 +409,7 @@ function buildGitignoreReport (options: {
       ),
       evaluateCategory(
         repoDir,
+        gitEnv,
         'globstars-files',
         'Globstar and trailing-slash rules on files (ignores)',
         DIR_GLOBSTAR_RULES,
@@ -366,6 +418,7 @@ function buildGitignoreReport (options: {
       ),
       evaluateCategory(
         repoDir,
+        gitEnv,
         'globstars-dirs-checkIgnore',
         'Globstar and trailing-slash rules on existing dirs (checkIgnore)',
         DIR_GLOBSTAR_RULES,
@@ -434,12 +487,13 @@ function buildGitignoreReport (options: {
       categories,
       alignmentNotes: [
         'Aligned ignore({ ignorecase: false }) with git core.ignorecase = false on Linux.',
+        'Isolated git from host GIT_* env vars, system/global/XDG configs, init templates, and .git/info/exclude so oracle decisions depend solely on the generated .gitignore rules.',
         'Excluded leading-":" filenames because git check-ignore treats leading ":" as pathspec magic and rejects --literal-pathspecs.',
         'Compared existing trailing-slash directories via ignore.checkIgnore() rather than ignore.ignores() (documented #21/#77/#169 behavior).',
       ],
     }
   } finally {
-    fs.rmSync(repoDir, { recursive: true, force: true })
+    fs.rmSync(sandboxDir, { recursive: true, force: true })
   }
 }
 

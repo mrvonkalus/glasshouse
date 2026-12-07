@@ -113,6 +113,51 @@ normalization contract (`docs/CROSS-RUNTIME-GLOB-CONTRACT.md`).
 
 ---
 
+# Bug hunt session log — 2026-12-06 (Stage 4: Symbolic Automata Equivalence & Shortest Witness Finder)
+
+Method: formal automata equivalence over the explicitly defined regular-plus-lookahead-and-anchor
+fragment (`docs/GLOB-AUTOMATA-FRAGMENT.md`) using Extended Brzozowski Derivatives, lossless
+character-interval minterm partitioning, selectable Domain DFAs (`D_posix_norm`, `D_segments`,
+`D_ascii`), dual `regex-level` / `matcher-faithful` layers, Product Automaton FIFO BFS for
+globally shortest `≺`-minimal witnesses, and mandatory live V8 `RegExp` + matcher cross-verification
+(`harnesses/glob-automata-equivalence.ts`).
+
+## Scoreboard (Session 3)
+
+| # | Target | Finding (Globally Shortest Witness) | Real? | Novel? |
+|---|---|---|---|---|
+| 12 | `picomatch` 4.0.5 (`{ posix: true, strictSlashes: true }`) | Leading negated brackets match dotfiles under `dot: false`: `[!a]*` → `".a"`, `[!a]b` → `".b"`, `[!a]` on `D_segments` → `"."` (missed by 40k fuzzer; still reproduces on `picomatch` `master`) | **Yes** | **No** — open [picomatch PR #253](https://github.com/micromatch/picomatch/pull/253) (*"fix: do not match dotfiles with a negated bracket at the start of a segment"*) |
+| 13 | `picomatch` 4.0.5 (`{ posix: true, strictSlashes: true }`) | Positive bracket containing `.` (`[a.]b` → `".b"`) and extglob `!(a)` (`{ nonegate: true }` → `".a"`) match dotfiles under `dot: false`, diverging from POSIX/bash/minimatch/`path.posix.matchesGlob` literal-dot rule | Semantic/dialect drift | Tracked adjacent to [picomatch PR #253](https://github.com/micromatch/picomatch/pull/253) (PR #253 explicitly scopes only negated classes `[^...]` and cites picomatch README's *"unless a `.` is in the pattern"* rule) |
+| 14 | `picomatch` 4.0.5 (`{ posix: true, strictSlashes: true }`) | Two distinct bracket-literal behaviors prevent matcher-faithful equivalence even after `{ posix: true, strictSlashes: true }`: `lib/picomatch.js` `input === glob` literal self-match (`[!a]` → `"[!a]"`, `\*` → `"\\*"`; `104/144` corpus patterns) and `lib/parse.js` per-segment literal-bracket alternation `(?:\[ab\]\|[ab])` (`[!a]/[ab]` → `"b/[ab]"`; `18/144` corpus patterns) | **Yes** | **No** (`104/144` self-match tracked by open [picomatch #71](https://github.com/micromatch/picomatch/issues/71) and open [picomatch PR #219](https://github.com/micromatch/picomatch/pull/219), which modifies only `lib/picomatch.js`; `18/144` `lib/parse.js` `(?:\[ab\]\|[ab])` compilation is distinct and untouched by PR #219) |
+| 15 | `picomatch` 4.0.5 | `**` compiles unflagged `.` without `/s`, rejecting `"\n"` on `D_posix_norm` + line terminators while `minimatch('\n', '**')` returns `true` | **Yes** | **No** — open [picomatch #281](https://github.com/micromatch/picomatch/issues/281) and merged [picomatch PR #202](https://github.com/micromatch/picomatch/pull/202) (*"fix: allow globstars to match paths containing newlines"*, merged `2026-08-27`, unreleased on npm through `4.0.7`; open `PR #215` fixes `ONE_CHAR` for `*`/POSIX classes, not `**`) |
+| 16 | `minimatch` 10.2.6 (internal self-audit: `Minimatch.set` vs `minimatch.makeRe`) | `61/144` corpus patterns diverge internally on `D_posix_norm`: trailing `/**` optional group (`a/**` → `"a"`), middle `/**/` `twoStarNoDot` dotfile leak (`*/**/[!a]` → `"a/.a/b"`), multi-globstar `#matchGlobStarBodySections` tail dot check (`**/a/**/.b` → `"a/.b"`), and `**` newline mismatch (`"\n"`) | **Yes** | **No** — documented in `minimatch` source comment (*"It's better to use .match(). This function shouldn't be used, really"*) and closed issues [#124](https://github.com/isaacs/minimatch/issues/124), [#188](https://github.com/isaacs/minimatch/issues/188), [#268](https://github.com/isaacs/minimatch/issues/268) |
+
+## Verification & Epistemic Hygiene Notes (Session 3)
+
+- **PR check prevented a false novelty claim and corrected scope attribution:** Searching only
+  `micromatch/picomatch` issues returned zero hits for leading negated-bracket dotfile matching
+  (`[!a]*` → `".a"`). Checking PRs and PR diffs surfaced open
+  [picomatch PR #253](https://github.com/micromatch/picomatch/pull/253), open `PR #208` (`#207`),
+  merged [picomatch PR #202](https://github.com/micromatch/picomatch/pull/202) (`**` newlines,
+  tracked on npm `<= 4.0.7` by open `#281`, whereas open `PR #215` targets `*` `ONE_CHAR`), and
+  open [picomatch PR #219](https://github.com/micromatch/picomatch/pull/219) (`#71`, modifying only
+  `lib/picomatch.js` `input === glob` and leaving `lib/parse.js`'s `(?:\[ab\]|[ab])` untouched).
+- **Soundness verification across the engine:** `1,324` formal equivalence checks (`1,486` emitted
+  witnesses; `9/70` non-eq rows live-verified on `regex-level` `{ posix: true, strictSlashes: true }`,
+  `122/122` on `matcher-faithful`) in `harnesses/glob-automata-equivalence.ts`, `6,000+` seeded
+  `(regex, string)` differential checks against native V8 `RegExp.prototype.test()`, and `20,000+`
+  seeded `(pattern, path)` matcher-faithful checks (plus multi-globstar and `D_ascii` regression
+  and randomized fuzz suites) against live `minimatch()` and `picomatch()` all recorded **0
+  mismatches**.
+- **Scope boundary preserved:** Formal proofs hold strictly within the selected alphabet `Σ` and
+  Domain DFA `D` for constructs inside `docs/GLOB-AUTOMATA-FRAGMENT.md`. Non-ASCII `/i` folding
+  (`full-bmp` + `/i`), Unicode properties (`[[:alpha:]]`), lookbehinds, backreferences, `\b`,
+  inline modifiers, non-shared options (including non-numeric `optimizationLevel`), V8-invalid
+  duplicate named captures / bare `\k`, empty custom alphabets, and AST/derivative/state budget
+  limits emit structured `out-of-fragment` codes.
+
+---
+
 # Bug hunt session log — 2026-12-06 (Hunt B: CIDR/IP containment & normalization differential)
 
 Method: 3-tier differential architecture comparing `ipaddr.js@2.5.0`,
@@ -125,21 +170,21 @@ pairs (`seed = 4040`, all inputs `<= 128` chars; `11,105` library evaluations,
 `0` unclassified). Full adjudication contract in
 `docs/CIDR-IP-DIFFERENTIAL-CONTRACT.md`.
 
-## Scoreboard (Session 3)
+## Scoreboard (Session 4)
 
 | # | Target | Finding | Real? | Novel? |
 |---|---|---|---|---|
-| 12 | All 5 npm libraries + 3 oracles (`BigInt`, Python `3.12.16`, Go `1.24.3`) | Canonical RFC 4632/4291 IPv4/IPv6 baseline: `946/946` unanimous 5-library agreement (`26/26` curated + `920/920` fuzzed); `1,515/1,515` 3-way oracle parity (`0` unexpected mismatches) | — | — (verified null baseline; see `NULL-RESULTS.md`) |
-| 13 | `netmask@2.1.2` (`rs/node-netmask` `master` `lib/netmask6.ts` & `lib/netmask4.ts`) | Five untracked parser drifts (`259` evals): unconditional `%` stripping (`fe80::1%`, `fe80::1%eth0/64`, bare `fe80::1%eth0`), unvalidated `parseInt(g, 16)` IPv6 hextets (`2001:db8::1g`, `0x1`, `-0`, `+1`, trailing space/`\n`), `inet_aton` embedded IPv4 (`::ffff:127.1`), zero-length `::` (`1:2:3:4:5:6:7::8`), and IPv4 `split('/', 2)` (`10.0.0.0/8/16` → `/8`, `10.0.0.0/` → `/32`) | **Yes** | **Candidate (unfiled)** — reproduces on both npm `2.1.2` and `master`; zero matching issues/PRs as of `2026-12-06` |
-| 14 | `range_check@4.1.0` (`keverw/range_check` `master` `src/index.ts:52-69`) | Three untracked drifts (`191` evals): `inRange()` raw `range.split('/')` bypasses `parseCIDR()` (returning `true` while `isRange()` returns `false` on `/`, `/-1`, `/abc`, `/8abc`, `/8/16`, `/8.5`, `/33`, `/+8`, `/ 8`, `2001:db8::/`), bare-IP vs `/32` `inet_aton` asymmetry (`0177.0.0.1`), and uncaught `ip6.normalize()` throw on bare `::ffff:127.0.0.1` / `fe80::1%eth0` | **Yes** | **Candidate (unfiled)** — reproduces on `4.1.0` and `master` (bare-IP throw adjacent to open `elgs/ip6#3`; partial upstream overlap with unreleased `ipaddr.js` `PR #212`) |
-| 15 | `ip-cidr@4.0.2` (`ortexx/ip-cidr` `master` `index.js:178,182-184`) | Unconditional dotted-quad IPv6-to-IPv4 coercion and CIDR corruption (`142` evals): non-mapped IPv6 (`2001:db8::1.2.3.4`, `64:ff9b::127.0.0.1`, `::127.0.0.1`, zoned `::ffff:127.0.0.1%eth0`, invalid `1:2:3:4:5:6::1.2.3.4`) coerced to IPv4; `::ffff:127.0.0.1` misses `::ffff:0:0/96`; `::ffff:10.0.0.0/104` collapses to IPv4 `10.0.0.0/32` (`size = 1`); `::ffff:1.0.0.0/104` throws | **Yes** | **Candidate (unfiled)** — reproduces on `4.0.2` and `master`; zero matching issues/PRs as of `2026-12-06` (distinct from intended `#16` `::ffff:` matching against IPv4 CIDRs) |
-| 16 | `cidr-matcher@2.1.1` / `ip6addr@0.2.5` (`TritonDataCenter/node-ip6addr` `ip6addr.js`) | Leading-zero IPv4 octets parsed as **decimal** via `jsprim.parseInteger(base: 10)` (`0177.0.0.1` → `177.0.0.1`, `08.0.0.1` → `8.0.0.1`), `>4`-hex-digit IPv6 groups (`2001:00db8::1`), and zero-length `::` (`1:2:3:4:5:6:7::8`) (`52` evals) | **Yes** | **Candidate (unfiled)** — reproduces on `0.2.5` and `master`; distinct from `node-cidr-matcher#16` |
-| 17 | `netmask@2.1.2` (stale npm `dist/` vs `master`) | Negative IPv4 prefix (`10.0.0.0/-1`), cross-family `.contains()` throw, `>2^32` `>>> 0` wrap (`4294967423.0.0.1`), and non-decimal `parseInt` prefix lengths (`292` evals) | **Yes** | **No** — `PR #61` (`8d1da85`), `#62`/`PR #63` (`0cf598f`), `#50`/`PR #66` (`e6065bb`) fixed on `master` (absent from stale npm `2.1.2` `dist/`); `#50`/open `PR #65` |
-| 18 | `ipaddr.js@2.5.0` (and inherited by `range_check@4.1.0`) | `::127.0.0.1` rewritten to `::ffff:127.0.0.1`, embedded IPv4 radix-less `parseInt`, unreserved zone chars rejected, `IPv4.isIPv4('08.0.0.1')` throws (`151` evals each + auxiliary probe) | **Yes** | **No** — `#219`/`PR #220` (`2145a6f`, unreleased), `#213` (closed `NOT_PLANNED`), `PR #217` (`3e7c4e7`, unreleased), `#222`/open `PR #223` |
-| 19 | `ip-cidr@4.0.2` (transitive `ip-address@9.0.5`) | Cross-family `isInSubnet()` matches (`127.0.0.1` in `::/0`, `::1` in `0.0.0.0/0`, `0a00::1` in `10.0.0.0/8`), stacked IPv6 subnet suffixes (`2001:db8::/32/64` → `/64`), and host-bit CIDRs (`234` evals) | **Yes** | **No** — `ortexx/ip-cidr#53` (`PR #52`/`#54`) + `CVE-2026-101912` + `beaugunderson/ip-address` commit `56368cb` / `CVE-2026-69192` / `GHSA-mwp4-54f8-5fhr` (fixed in `10.3.1`), `ortexx/ip-cidr#51` |
-| 20 | `cidr-matcher@2.1.1` (`ip6addr@0.2.5`) | No IPv6 zone ID support; `.contains()` swallows invalid IP errors as `false` (`17` evals) | **Yes** | **No** — `TritonDataCenter/node-ip6addr#3` (open) + `pracucci/node-cidr-matcher#16` (open) |
+| 17 | All 5 npm libraries + 3 oracles (`BigInt`, Python `3.12.16`, Go `1.24.3`) | Canonical RFC 4632/4291 IPv4/IPv6 baseline: `946/946` unanimous 5-library agreement (`26/26` curated + `920/920` fuzzed); `1,515/1,515` 3-way oracle parity (`0` unexpected mismatches) | — | — (verified null baseline; see `NULL-RESULTS.md`) |
+| 18 | `netmask@2.1.2` (`rs/node-netmask` `master` `lib/netmask6.ts` & `lib/netmask4.ts`) | Five untracked parser drifts (`259` evals): unconditional `%` stripping (`fe80::1%`, `fe80::1%eth0/64`, bare `fe80::1%eth0`), unvalidated `parseInt(g, 16)` IPv6 hextets (`2001:db8::1g`, `0x1`, `-0`, `+1`, trailing space/`\n`), `inet_aton` embedded IPv4 (`::ffff:127.1`), zero-length `::` (`1:2:3:4:5:6:7::8`), and IPv4 `split('/', 2)` (`10.0.0.0/8/16` → `/8`, `10.0.0.0/` → `/32`) | **Yes** | **Candidate (unfiled)** — reproduces on both npm `2.1.2` and `master`; zero matching issues/PRs as of `2026-12-06` |
+| 19 | `range_check@4.1.0` (`keverw/range_check` `master` `src/index.ts:52-69`) | Three untracked drifts (`191` evals): `inRange()` raw `range.split('/')` bypasses `parseCIDR()` (returning `true` while `isRange()` returns `false` on `/`, `/-1`, `/abc`, `/8abc`, `/8/16`, `/8.5`, `/33`, `/+8`, `/ 8`, `2001:db8::/`), bare-IP vs `/32` `inet_aton` asymmetry (`0177.0.0.1`), and uncaught `ip6.normalize()` throw on bare `::ffff:127.0.0.1` / `fe80::1%eth0` | **Yes** | **Candidate (unfiled)** — reproduces on `4.1.0` and `master` (bare-IP throw adjacent to open `elgs/ip6#3`; partial upstream overlap with unreleased `ipaddr.js` `PR #212`) |
+| 20 | `ip-cidr@4.0.2` (`ortexx/ip-cidr` `master` `index.js:178,182-184`) | Unconditional dotted-quad IPv6-to-IPv4 coercion and CIDR corruption (`142` evals): non-mapped IPv6 (`2001:db8::1.2.3.4`, `64:ff9b::127.0.0.1`, `::127.0.0.1`, zoned `::ffff:127.0.0.1%eth0`, invalid `1:2:3:4:5:6::1.2.3.4`) coerced to IPv4; `::ffff:127.0.0.1` misses `::ffff:0:0/96`; `::ffff:10.0.0.0/104` collapses to IPv4 `10.0.0.0/32` (`size = 1`); `::ffff:1.0.0.0/104` throws | **Yes** | **Candidate (unfiled)** — reproduces on `4.0.2` and `master`; zero matching issues/PRs as of `2026-12-06` (distinct from intended `#16` `::ffff:` matching against IPv4 CIDRs) |
+| 21 | `cidr-matcher@2.1.1` / `ip6addr@0.2.5` (`TritonDataCenter/node-ip6addr` `ip6addr.js`) | Leading-zero IPv4 octets parsed as **decimal** via `jsprim.parseInteger(base: 10)` (`0177.0.0.1` → `177.0.0.1`, `08.0.0.1` → `8.0.0.1`), `>4`-hex-digit IPv6 groups (`2001:00db8::1`), and zero-length `::` (`1:2:3:4:5:6:7::8`) (`52` evals) | **Yes** | **Candidate (unfiled)** — reproduces on `0.2.5` and `master`; distinct from `node-cidr-matcher#16` |
+| 22 | `netmask@2.1.2` (stale npm `dist/` vs `master`) | Negative IPv4 prefix (`10.0.0.0/-1`), cross-family `.contains()` throw, `>2^32` `>>> 0` wrap (`4294967423.0.0.1`), and non-decimal `parseInt` prefix lengths (`292` evals) | **Yes** | **No** — `PR #61` (`8d1da85`), `#62`/`PR #63` (`0cf598f`), `#50`/`PR #66` (`e6065bb`) fixed on `master` (absent from stale npm `2.1.2` `dist/`); `#50`/open `PR #65` |
+| 23 | `ipaddr.js@2.5.0` (and inherited by `range_check@4.1.0`) | `::127.0.0.1` rewritten to `::ffff:127.0.0.1`, embedded IPv4 radix-less `parseInt`, unreserved zone chars rejected, `IPv4.isIPv4('08.0.0.1')` throws (`151` evals each + auxiliary probe) | **Yes** | **No** — `#219`/`PR #220` (`2145a6f`, unreleased), `#213` (closed `NOT_PLANNED`), `PR #217` (`3e7c4e7`, unreleased), `#222`/open `PR #223` |
+| 24 | `ip-cidr@4.0.2` (transitive `ip-address@9.0.5`) | Cross-family `isInSubnet()` matches (`127.0.0.1` in `::/0`, `::1` in `0.0.0.0/0`, `0a00::1` in `10.0.0.0/8`), stacked IPv6 subnet suffixes (`2001:db8::/32/64` → `/64`), and host-bit CIDRs (`234` evals) | **Yes** | **No** — `ortexx/ip-cidr#53` (`PR #52`/`#54`) + `CVE-2026-101912` + `beaugunderson/ip-address` commit `56368cb` / `CVE-2026-69192` / `GHSA-mwp4-54f8-5fhr` (fixed in `10.3.1`), `ortexx/ip-cidr#51` |
+| 25 | `cidr-matcher@2.1.1` (`ip6addr@0.2.5`) | No IPv6 zone ID support; `.contains()` swallows invalid IP errors as `false` (`17` evals) | **Yes** | **No** — `TritonDataCenter/node-ip6addr#3` (open) + `pracucci/node-cidr-matcher#16` (open) |
 
-## Own errors / scouting corrections caught and discarded (Session 3)
+## Own errors / scouting corrections caught and discarded (Session 4)
 
 - **Stale npm `netmask@2.1.2` `dist/` publish artifact.** Initial reading of
   `rs/node-netmask` `master` assumed `PR #61`, `#62`/`PR #63`, and `#50`/`PR #66`
