@@ -5,6 +5,8 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "build:middleware": "npm run build --silent",
+    "cidr:diff": "npm run build --silent && node .build/harnesses/cidr-ip-differential.js",
+    "cidr:diff:json": "npm run build --silent && node .build/harnesses/cidr-ip-differential.js --json",
     "demo": "npm run build --silent && node .build/demo/glob-route-drift.js",
     "demo:svg": "npm run build --silent && node .build/demo/render-demo-svg.js",
     "gitignore:diff": "npm run build --silent && node .build/harnesses/gitignore-differential.js",
@@ -30,11 +32,16 @@
   "license": "MIT",
   "type": "commonjs",
   "dependencies": {
+    "cidr-matcher": "^2.1.1",
     "diff": "^9.0.0",
     "fast-json-patch": "^3.1.1",
     "ignore": "^7.0.17",
+    "ip-cidr": "^4.0.2",
+    "ipaddr.js": "^2.5.0",
     "minimatch": "^10.2.6",
+    "netmask": "^2.1.2",
     "picomatch": "^4.0.5",
+    "range_check": "^4.1.0",
     "semver": "^7.8.5"
   },
   "devDependencies": {

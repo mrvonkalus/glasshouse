@@ -26,10 +26,12 @@ For the complete harness suite and detailed Markdown or compact JSON report:
 npm run verify
 npm run --silent glob:middleware
 npm run --silent glob:middleware:json
+npm run --silent glob:cross-runtime
 npm run --silent glob:automata
 npm run --silent glob:automata:json
-npm run --silent glob:cross-runtime
 npm run --silent gitignore:diff
+npm run --silent cidr:diff
+npm run --silent cidr:diff:json
 ```
 
 Every generator uses a seeded xorshift32. Results reproduce exactly instead of
@@ -46,7 +48,19 @@ surfaces (`node:path.matchesGlob`, `node:fs.globSync`, Python 3 `fnmatch` /
 `pathlib`, and `ignore@7.0.17` vs `git check-ignore`) independently rediscovered
 two known upstream defects, documented cross-runtime `[^a]` drift, preserved one
 high-volume `.gitignore` null result, and surfaced **one unfiled candidate novel
-correctness defect** in Node.js `fs.globSync` / `fsPromises.glob`:
+correctness defect** in Node.js `fs.globSync` / `fsPromises.glob`. The
+2026-12-06 Symbolic Automata pass (`minimatch@10.2.6` vs `picomatch@4.0.5`
+across `1,324` formal checks / `1,486` verified shortest witnesses) proved
+scoped regex/matcher equivalences over `D_posix_norm` and isolated upstream
+`picomatch` (`PR #253`, `#71`/`PR #219`, `#207`, `#281`/`PR #202`) and
+`minimatch` (`#124`, `#188`, `#268`) divergences. The 2026-12-06 CIDR/IP
+differential sweep (`ipaddr.js@2.5.0`, `netmask@2.1.2`, `ip-cidr@4.0.2`,
+`cidr-matcher@2.1.1`, `range_check@4.1.0` against a pure 32/128-bit `BigInt`
+RFC oracle plus Python `ipaddress` and Go `net/netip`) confirmed a clean
+`946/946` canonical-core baseline, cataloged `845` upstream-tracked evaluations
+and `1,616` documented dialect evaluations, and isolated **four unfiled candidate
+novel correctness-drift clusters** (`644` evaluations, `0` unclassified across
+`2,221` curated + fuzzed pairs):
 
 | Observation | Status | Upstream |
 |---|---|---|
@@ -57,6 +71,10 @@ correctness defect** in Node.js `fs.globSync` / `fsPromises.glob`:
 | `picomatch` `*.*` fastpath rejects trailing-dot names (`a.`) | Open correctness defect (known) | [picomatch #207](https://github.com/micromatch/picomatch/issues/207) |
 | Node `path.posix.matchesGlob` POSIX class next to `-`, `,`, `#`, or space throws `SyntaxError` | Fixed upstream; reproduces on Node `22.23.5` | [nodejs/node #67322](https://github.com/nodejs/node/issues/67322) (closed) |
 | Node vs Python 3 `fnmatch` / `pathlib` diverge on `[^a]` and dotfiles | Documented cross-runtime drift (`1,315/1,315` convergence on shared `[!a]` non-dot core) | Contract in [CROSS-RUNTIME-GLOB-CONTRACT.md](./docs/CROSS-RUNTIME-GLOB-CONTRACT.md) |
+| `minimatch` vs `picomatch` symbolic DFA equivalence (`D_posix_norm`) & shortest witnesses | Known upstream divergences + scoped equivalence proofs (`0/144` Type I under `matcher-faithful`, `74/144` regex-level equiv, `22/144` matcher-faithful equiv) | [picomatch PR #253](https://github.com/micromatch/picomatch/pull/253), [#71](https://github.com/micromatch/picomatch/issues/71)/[PR #219](https://github.com/micromatch/picomatch/pull/219), [#281](https://github.com/micromatch/picomatch/issues/281)/[PR #202](https://github.com/micromatch/picomatch/pull/202); [minimatch #124](https://github.com/isaacs/minimatch/issues/124), [#188](https://github.com/isaacs/minimatch/issues/188), [#268](https://github.com/isaacs/minimatch/issues/268) |
+| `netmask@2.1.2`, `range_check@4.1.0`, `ip-cidr@4.0.2`, `cidr-matcher@2.1.1` (`ip6addr@0.2.5`) CIDR/IP parsing & containment edge cases | Four candidate novel correctness-drift clusters (unfiled; `644` evaluations across `2,221` pairs; reproduces on published npm & upstream `main`/`master`) | Contract & provenance in [CIDR-IP-DIFFERENTIAL-CONTRACT.md](./docs/CIDR-IP-DIFFERENTIAL-CONTRACT.md) — not submitted upstream |
+| `ipaddr.js@2.5.0` (`#219`, `#213` `NOT_PLANNED`, `PR #217`, `#222`), `netmask@2.1.2` stale `dist/` (`PR #61`, `#62`/`PR #63`, `#50`/`PR #66`, `PR #65`), `ip-cidr@4.0.2` (`#51`, `#53` / `CVE-2026-101912` / `CVE-2026-69192`), `cidr-matcher` (`node-ip6addr#3`, `#16`) | Known upstream defects (`845` evaluations; separated from `1,616` documented dialect evaluations) | Linked per-rule in [CIDR-IP-DIFFERENTIAL-CONTRACT.md](./docs/CIDR-IP-DIFFERENTIAL-CONTRACT.md) |
+| Canonical RFC 4632/4291 CIDR/IP core across all 5 npm parsers & 3 oracles (`BigInt`, Python `3.12`, Go `1.24`) | Clean (`946/946` unanimous 5-library agreement; `1,515/1,515` 3-way oracle parity) | No finding (see `NULL-RESULTS.md`) |
 | Semver range invariants | Clean | No new finding |
 | jsdiff round-trip invariants | Clean across 80,000 generated cases | No finding |
 | `ignore@7.0.17` vs `git check-ignore` (`{ ignorecase: false }`) | Clean across 33,282 aligned checks | No finding |
@@ -90,6 +108,7 @@ non-bracket glob disagreements below are retained for exactly that reason.
 | `harnesses/glob-automata-equivalence.ts` | symbolic DFA equivalence (Stage 4) | 1,324 formal checks (`144` corpus patterns × 4 profiles × 2 layers + 22 probes + `minimatch` self-audit), 1,486 empirically verified globally shortest witnesses, 0 internal DFA/matcher mismatches |
 | `harnesses/glob-cross-runtime.ts` | cross-runtime differential + fs soundness | 6,921 core pairs (`1,315/1,315` normalized convergence, `picomatch#207`, Python `[^a]` X-ray); 13 `fs.globSync` regular-file `/**` witnesses all shrunk to `f/**` on `f` (Node >= 22) |
 | `harnesses/gitignore-differential.ts` | oracle differential (`git check-ignore`) | **clean** — 0 disagreements across 33,282 aligned checks |
+| `harnesses/cidr-ip-differential.ts` | 3-tier oracle + 5-library differential (`BigInt` + Python `ipaddress` + Go `net/netip`) | `2,221` pairs (`11,105` evals, seed `4040`): **clean** `946/946` canonical core & `1,515/1,515` 3-way oracle parity; `1,616` documented dialect, `845` known upstream, `644` candidate novel across 4 clusters, `0` unclassified |
 | `harnesses/semver-invariants.js` | property | **clean** — 0 new findings |
 | `harnesses/jsdiff-roundtrip.js` | property | **clean** — 0 findings in 80,000 cases |
 
@@ -295,6 +314,47 @@ in [docs/GLOB-AUTOMATA-FRAGMENT.md](./docs/GLOB-AUTOMATA-FRAGMENT.md)
     lookbehinds, backreferences, `\b`, non-shared options, or AST/derivative/state
     budgets) return explicit structured `out-of-fragment` reasons.
 
+### CIDR / IP containment & normalization differential
+
+`harnesses/cidr-ip-differential.ts` runs a 3-tier differential architecture
+under the explicit contract in
+[docs/CIDR-IP-DIFFERENTIAL-CONTRACT.md](./docs/CIDR-IP-DIFFERENTIAL-CONTRACT.md):
+a pure 32/128-bit `BigInt` strict RFC 4632/4291/5952/4007/6874 oracle
+(`lib/ip-math-oracle.ts`), batched Python `ipaddress` and Go `net/netip`
+cross-runtime oracles (`lib/ip-cross-runtime-oracles.ts`,
+`lib/oracles/netip_oracle.go`), and normalized tri-state adapters
+(`lib/ip-parser-adapters.ts`, with dynamic ESM `import()` for both `ip-cidr`
+and `range_check` and a `<= 128`-char input length cap) across `221` curated
+boundary cases (13 categories) and `2,000` seeded fuzzer pairs (`seed = 4040`,
+`2,221` pairs / `11,105` library evaluations, `0` unclassified):
+
+- **Canonical core null baseline (`946/946`) & 3-way oracle parity (`1,515/1,515`):**
+  All five npm parsers (`ipaddr.js@2.5.0`, `netmask@2.1.2`, `ip-cidr@4.0.2`,
+  `cidr-matcher@2.1.1`, `range_check@4.1.0`) reach `26/26` curated + `920/920`
+  fuzzed (`946/946`) unanimous agreement on strict canonical RFC 4632/4291
+  inputs, while `BigInt`, `Python 3.12.16`, and `go1.24.3` achieve `0`
+  unexpected mismatches across `1,515` strict non-zoned valid pairs (isolating
+  5 documented Python vs Go oracle boundaries).
+- **Documented dialect (`1,616` evals) & known upstream (`845` evals):**
+  Separates masked host bits, leading-zero CIDR prefixes (`/08`), BSD `inet_aton`
+  IPv4, zoned IPv6 (including `ip-address` `ec80fcd` permissive zone parsing),
+  and `ip6addr` unified `::ffff:0:0/96` dialects from verified
+  upstream-tracked defects — including `netmask@2.1.2`'s stale npm `dist/`
+  build (byte-identical to `2.1.1`, missing `master` fixes `PR #61`, `#62`/`PR #63`,
+  `#50`/`PR #66`), `ipaddr.js#219`, `#213` (`NOT_PLANNED`), `PR #217`, `#222`,
+  and `ip-cidr#53` (`ip-address@9.0.5` `CVE-2026-101912` & `CVE-2026-69192`).
+- **Four unfiled candidate novel correctness-drift clusters (`644` evals):**
+  Reproduce on both published npm and upstream `main`/`master` with no matching
+  upstream issues/PRs as of `2026-12-06`: `netmask@2.1.2` (`259` evals:
+  unconditional `%` stripping, unvalidated `parseInt(g, 16)` IPv6 hextets,
+  `inet_aton` embedded IPv4, zero-length `::`, IPv4 `split('/', 2)`),
+  `range_check@4.1.0` (`191` evals: `inRange()` bypassing `parseCIDR` on `/`,
+  `/-1`, `/abc`, `/8/16`, `/8.5`, `/33`, bare-IP vs `/32` `inet_aton`
+  asymmetry, uncaught `ip6.normalize` throw), `ip-cidr@4.0.2` (`142` evals:
+  unconditional dotted-quad IPv6-to-IPv4 coercion and dotted-quad IPv6 CIDR
+  collapse), and `cidr-matcher@2.1.1` / `ip6addr@0.2.5` (`52` evals: decimal
+  leading-zero IPv4 octets, `>4`-digit IPv6 hextets, zero-length `::`).
+
 ---
 
 ## What this repo got wrong
@@ -332,7 +392,12 @@ are documented to treat differently, and are **not** claimed as defects here.
 The 2026-12-03 Stage 4 pass added four more caught-and-discarded scouting
 mistakes (default `ignorecase: true` on Linux, leading-`:` git pathspec magic,
 documented `path.posix.matchesGlob` backslash separation, and `./**` prefix
-normalization); all four are recorded in `FINDINGS-LOG.md`.
+normalization), and the 2026-12-06 CIDR/IP sweep recorded six further
+adjudication catches (stale npm `netmask@2.1.2` `dist/`, `ipaddr.js#213`
+`NOT_PLANNED`, `ip-address@10.3.1` `CVE-2026-69192` stacked IPv6 subnet
+suffixes, `ec80fcd` permissive zone attribution & classifier precedence,
+intended `ip-cidr#16` unwrapping, and `range_check` `exports` / `NODE_PATH`
+ESM resolution); all are recorded in `FINDINGS-LOG.md`.
 
 ---
 
@@ -342,10 +407,14 @@ normalization); all four are recorded in `FINDINGS-LOG.md`.
 four separate invariants, with an input alphabet deliberately loaded with lines
 that look like patch syntax (`---`, `+++`, `@@`, `\ No newline at end of file`).
 jsdiff survives all of it. `harnesses/semver-invariants.js` likewise finds
-nothing new, and `harnesses/gitignore-differential.ts` records `0` disagreements
-across 33,282 aligned checks of `ignore@7.0.17` against real `git check-ignore`.
+nothing new, `harnesses/gitignore-differential.ts` records `0` disagreements
+across 33,282 aligned checks of `ignore@7.0.17` against real `git check-ignore`,
+`harnesses/glob-automata-equivalence.ts` establishes formal zero-drift
+equivalence proofs over `D_posix_norm` (recorded in `NULL-RESULTS.md`), and
+`harnesses/cidr-ip-differential.ts` preserves a `946/946` unanimous 5-library
+canonical RFC 4632/4291 baseline (`1,515/1,515` 3-way oracle parity).
 
-All three are kept and all run in `npm run verify`. Anyone can publish hits.
+All five are kept and covered by `npm run verify`. Anyone can publish hits.
 
 ---
 
@@ -354,14 +423,14 @@ All three are kept and all run in `npm run verify`. Anyone can publish hits.
 The original fuzzing, analysis, and patches were produced by Claude working
 under my direction on 2026-08-03. The middleware projection, compiler X-ray,
 TypeScript suite, and demo were developed with Codex, with Gemini contributing
-research, sequencing, and the Stage 4 cross-runtime glob & `.gitignore`
-expansion. Rather than ask you to trust the agents or the narrative: every
-result is reproducible with `npm run verify`, every generator is seeded, and
-upstream links are provided for adjudication. Credit for previously reported
-upstream issues belongs to the people who reported them first, named and linked
-above.
+research, sequencing, and the Stage 4 cross-runtime glob, `.gitignore`,
+symbolic automata equivalence, and CIDR/IP differential expansions. Rather than
+ask you to trust the agents or the narrative: every result is reproducible with
+`npm run verify`, every generator is seeded, and upstream links are provided for
+adjudication. Credit for previously reported upstream issues belongs to the
+people who reported them first, named and linked above.
 
 MIT licensed. Nothing here is a security vulnerability; every previously
 reported defect or contested behavior is linked to its upstream tracker, the
-unfiled candidate Node.js `fs.globSync` correctness defect is documented locally
-pending owner review, and no disclosure embargo applies.
+unfiled candidate Node.js `fs.globSync` and CIDR/IP correctness findings are
+documented locally pending owner review, and no disclosure embargo applies.

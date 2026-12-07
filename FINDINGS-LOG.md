@@ -156,6 +156,78 @@ globally shortest `≺`-minimal witnesses, and mandatory live V8 `RegExp` + matc
   duplicate named captures / bare `\k`, empty custom alphabets, and AST/derivative/state budget
   limits emit structured `out-of-fragment` codes.
 
+---
+
+# Bug hunt session log — 2026-12-06 (Hunt B: CIDR/IP containment & normalization differential)
+
+Method: 3-tier differential architecture comparing `ipaddr.js@2.5.0`,
+`netmask@2.1.2`, `ip-cidr@4.0.2`, `cidr-matcher@2.1.1` (`ip6addr@0.2.5`), and
+`range_check@4.1.0` (`ip6@0.2.13`) against a pure 32/128-bit `BigInt` strict RFC
+4632/4291/5952/4007/6874 oracle (`lib/ip-math-oracle.ts`) and batched Python
+`3.12.16` `ipaddress` + Go `1.24.3` `net/netip` cross-runtime oracles across
+`221` curated boundary cases (13 categories) and `2,000` deterministic fuzzed
+pairs (`seed = 4040`, all inputs `<= 128` chars; `11,105` library evaluations,
+`0` unclassified). Full adjudication contract in
+`docs/CIDR-IP-DIFFERENTIAL-CONTRACT.md`.
+
+## Scoreboard (Session 4)
+
+| # | Target | Finding | Real? | Novel? |
+|---|---|---|---|---|
+| 17 | All 5 npm libraries + 3 oracles (`BigInt`, Python `3.12.16`, Go `1.24.3`) | Canonical RFC 4632/4291 IPv4/IPv6 baseline: `946/946` unanimous 5-library agreement (`26/26` curated + `920/920` fuzzed); `1,515/1,515` 3-way oracle parity (`0` unexpected mismatches) | — | — (verified null baseline; see `NULL-RESULTS.md`) |
+| 18 | `netmask@2.1.2` (`rs/node-netmask` `master` `lib/netmask6.ts` & `lib/netmask4.ts`) | Five untracked parser drifts (`259` evals): unconditional `%` stripping (`fe80::1%`, `fe80::1%eth0/64`, bare `fe80::1%eth0`), unvalidated `parseInt(g, 16)` IPv6 hextets (`2001:db8::1g`, `0x1`, `-0`, `+1`, trailing space/`\n`), `inet_aton` embedded IPv4 (`::ffff:127.1`), zero-length `::` (`1:2:3:4:5:6:7::8`), and IPv4 `split('/', 2)` (`10.0.0.0/8/16` → `/8`, `10.0.0.0/` → `/32`) | **Yes** | **Candidate (unfiled)** — reproduces on both npm `2.1.2` and `master`; zero matching issues/PRs as of `2026-12-06` |
+| 19 | `range_check@4.1.0` (`keverw/range_check` `master` `src/index.ts:52-69`) | Three untracked drifts (`191` evals): `inRange()` raw `range.split('/')` bypasses `parseCIDR()` (returning `true` while `isRange()` returns `false` on `/`, `/-1`, `/abc`, `/8abc`, `/8/16`, `/8.5`, `/33`, `/+8`, `/ 8`, `2001:db8::/`), bare-IP vs `/32` `inet_aton` asymmetry (`0177.0.0.1`), and uncaught `ip6.normalize()` throw on bare `::ffff:127.0.0.1` / `fe80::1%eth0` | **Yes** | **Candidate (unfiled)** — reproduces on `4.1.0` and `master` (bare-IP throw adjacent to open `elgs/ip6#3`; partial upstream overlap with unreleased `ipaddr.js` `PR #212`) |
+| 20 | `ip-cidr@4.0.2` (`ortexx/ip-cidr` `master` `index.js:178,182-184`) | Unconditional dotted-quad IPv6-to-IPv4 coercion and CIDR corruption (`142` evals): non-mapped IPv6 (`2001:db8::1.2.3.4`, `64:ff9b::127.0.0.1`, `::127.0.0.1`, zoned `::ffff:127.0.0.1%eth0`, invalid `1:2:3:4:5:6::1.2.3.4`) coerced to IPv4; `::ffff:127.0.0.1` misses `::ffff:0:0/96`; `::ffff:10.0.0.0/104` collapses to IPv4 `10.0.0.0/32` (`size = 1`); `::ffff:1.0.0.0/104` throws | **Yes** | **Candidate (unfiled)** — reproduces on `4.0.2` and `master`; zero matching issues/PRs as of `2026-12-06` (distinct from intended `#16` `::ffff:` matching against IPv4 CIDRs) |
+| 21 | `cidr-matcher@2.1.1` / `ip6addr@0.2.5` (`TritonDataCenter/node-ip6addr` `ip6addr.js`) | Leading-zero IPv4 octets parsed as **decimal** via `jsprim.parseInteger(base: 10)` (`0177.0.0.1` → `177.0.0.1`, `08.0.0.1` → `8.0.0.1`), `>4`-hex-digit IPv6 groups (`2001:00db8::1`), and zero-length `::` (`1:2:3:4:5:6:7::8`) (`52` evals) | **Yes** | **Candidate (unfiled)** — reproduces on `0.2.5` and `master`; distinct from `node-cidr-matcher#16` |
+| 22 | `netmask@2.1.2` (stale npm `dist/` vs `master`) | Negative IPv4 prefix (`10.0.0.0/-1`), cross-family `.contains()` throw, `>2^32` `>>> 0` wrap (`4294967423.0.0.1`), and non-decimal `parseInt` prefix lengths (`292` evals) | **Yes** | **No** — `PR #61` (`8d1da85`), `#62`/`PR #63` (`0cf598f`), `#50`/`PR #66` (`e6065bb`) fixed on `master` (absent from stale npm `2.1.2` `dist/`); `#50`/open `PR #65` |
+| 23 | `ipaddr.js@2.5.0` (and inherited by `range_check@4.1.0`) | `::127.0.0.1` rewritten to `::ffff:127.0.0.1`, embedded IPv4 radix-less `parseInt`, unreserved zone chars rejected, `IPv4.isIPv4('08.0.0.1')` throws (`151` evals each + auxiliary probe) | **Yes** | **No** — `#219`/`PR #220` (`2145a6f`, unreleased), `#213` (closed `NOT_PLANNED`), `PR #217` (`3e7c4e7`, unreleased), `#222`/open `PR #223` |
+| 24 | `ip-cidr@4.0.2` (transitive `ip-address@9.0.5`) | Cross-family `isInSubnet()` matches (`127.0.0.1` in `::/0`, `::1` in `0.0.0.0/0`, `0a00::1` in `10.0.0.0/8`), stacked IPv6 subnet suffixes (`2001:db8::/32/64` → `/64`), and host-bit CIDRs (`234` evals) | **Yes** | **No** — `ortexx/ip-cidr#53` (`PR #52`/`#54`) + `CVE-2026-101912` + `beaugunderson/ip-address` commit `56368cb` / `CVE-2026-69192` / `GHSA-mwp4-54f8-5fhr` (fixed in `10.3.1`), `ortexx/ip-cidr#51` |
+| 25 | `cidr-matcher@2.1.1` (`ip6addr@0.2.5`) | No IPv6 zone ID support; `.contains()` swallows invalid IP errors as `false` (`17` evals) | **Yes** | **No** — `TritonDataCenter/node-ip6addr#3` (open) + `pracucci/node-cidr-matcher#16` (open) |
+
+## Own errors / scouting corrections caught and discarded (Session 4)
+
+- **Stale npm `netmask@2.1.2` `dist/` publish artifact.** Initial reading of
+  `rs/node-netmask` `master` assumed `PR #61`, `#62`/`PR #63`, and `#50`/`PR #66`
+  shipped in npm `2.1.2`. SHA-256 tarball verification proved `2.1.2`'s
+  `dist/*.js` files are byte-for-byte identical to `2.1.1`, so all three still
+  reproduce on npm `2.1.2` yet were accurately classified `known-upstream`
+  (never novel).
+- **`whitequark/ipaddr.js#213` status correction.** An early scouting pass
+  assumed `#213` was an unreleased fix on `main`; live tracker inspection proved
+  it was closed `NOT_PLANNED` (`2026-09-16`) and still reproduces on `main`.
+- **Reclassified `ip-cidr-ipv6-multi-slash-cidr` (`2001:db8::/32/64`, `7` evals)
+  from candidate novel to `known-upstream`.** An initial classifier draft
+  treated `ip-cidr@4.0.2` accepting `2001:db8::/32/64` as candidate novel.
+  Auditing `beaugunderson/ip-address` commit history proved stacked IPv6 subnet
+  suffixes were already fixed upstream on `2026-07-25` in commit `56368cb`
+  (`CVE-2026-69192` / `GHSA-mwp4-54f8-5fhr`, patched in `ip-address@10.3.1`,
+  `src/ipv6.ts:140-145`) and are tracked on `ortexx/ip-cidr#53` (`PR #52`/`#54`).
+- **Corrected `ip-address-permissive-zone-parsing` (`35` evals) attribution
+  and classifier precedence.** An initial draft misattributed permissive zone
+  acceptance (`fe80::1%`, `fe80::1%eth 0`) to `CVE-2026-111997` under
+  `known-upstream`, and allowed bare-IP/zoned-CIDR dialect rules and IP-level
+  coercion rules to preempt invalid-zone and invalid-CIDR checks. Inspecting
+  `beaugunderson/ip-address` commit `ec80fcd` (`src/ipv6.ts:150-156`) confirmed
+  `CVE-2026-111997` fixed only quadratic regex backtracking while explicitly
+  preserving permissive non-newline zone parsing on `10.7.7` `main`; it is now
+  classified `documented-dialect`, and classifier precedence / catch-all guards
+  were tightened so `C134`, invalid-zone cases (`F0140`, `F0225`, `F0253`,
+  `F0350`), multi-seed `2001:db8::/32/64` pairs, and synthetic malformed inputs
+  adjudicate accurately.
+- **Separating intended `ip-cidr#16` unwrapping from novel coercion.** An early
+  classifier draft grouped `new IPCIDR('127.0.0.0/8').contains('::ffff:127.0.0.1') === true`
+  with candidate-novel IPv6-to-IPv4 coercion. Checking closed `ortexx/ip-cidr#16`
+  confirmed unwrapping valid dotted `::ffff:` against IPv4 CIDRs was intentional
+  (`documented-dialect`, `32` evals), isolating the unintended non-mapped
+  coercion, `::ffff:`-in-IPv6-CIDR misses, invalid-IPv6 prefix stripping, and
+  dotted-quad CIDR corruption (`142` evals, `ortexx/ip-cidr` `index.js:178,182-184`).
+- **`range_check@4.1.0` restricted `package.json` `exports` & `NODE_PATH` ESM resolution.**
+  `require('range_check/package.json')` threw `ERR_PACKAGE_PATH_NOT_EXPORTED`
+  (initially showing `range_check@unknown`), and native ESM `import()` ignores
+  `NODE_PATH` under isolated `tsc --outDir` builds. Fixed in
+  `lib/ip-parser-adapters.ts` by walking up from `require.resolve()` for
+  package metadata and falling back to `pathToFileURL()` for isolated ESM loads.
+
 **Nothing submitted upstream. Nothing posted. No PR opened on external repositories.**
 
 
