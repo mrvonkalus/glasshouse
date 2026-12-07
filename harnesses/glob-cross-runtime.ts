@@ -244,6 +244,75 @@ const FS_PATTERN_TOKENS = [
   '*', '**', '?', 'f*', 'd*', '[f]', '[!a]', '{f,d}', '!(x)', '.', '..',
 ] as const
 
+const MAX_FS_PATTERN_SEGMENTS = 3
+const FS_SANDBOX_WRAPPER_SEGMENTS = ['w1', 'w2', 'w3', 'work'] as const
+
+function isBracketLiteralSegment (segment: string): boolean {
+  return segment.includes('[') && /^(?:\.|\[[^!^\]][^\]]*\])+$/.test(segment)
+}
+
+function maxBranchUpwardDepth (branch: string): number {
+  if (
+    path.isAbsolute(branch) ||
+    path.win32.isAbsolute(branch) ||
+    branch.startsWith('/') ||
+    branch.startsWith('\\')
+  ) {
+    return Infinity
+  }
+  let minDepth = 0
+  let maxUpward = 0
+  for (const segment of branch.split(/[\\/]/)) {
+    if (segment === '' || segment === '.' || segment === '**') continue
+    if (segment === '..') {
+      minDepth--
+      if (-minDepth > maxUpward) maxUpward = -minDepth
+    } else if (isBracketLiteralSegment(segment)) {
+      if (minimatch('..', segment, { dot: true, nonegate: true, nobrace: true, noext: true })) {
+        minDepth--
+        if (-minDepth > maxUpward) maxUpward = -minDepth
+      } else if (minimatch('.', segment, { dot: true, nonegate: true, nobrace: true, noext: true })) {
+        continue
+      } else {
+        minDepth++
+      }
+    } else {
+      minDepth++
+    }
+  }
+  return maxUpward
+}
+
+function maxGlobUpwardDepth (pattern: string): number {
+  if (
+    path.isAbsolute(pattern) ||
+    path.win32.isAbsolute(pattern) ||
+    pattern.startsWith('/') ||
+    pattern.startsWith('\\')
+  ) {
+    return Infinity
+  }
+  const normalized = pattern.replace(/\\/g, '/')
+  let branches: string[]
+  try {
+    branches = normalized.includes('{')
+      ? minimatch.braceExpand(normalized)
+      : [normalized]
+  } catch {
+    return Infinity
+  }
+  if (branches.length === 0) {
+    return Infinity
+  }
+  let maxUpward = 0
+  for (const branch of branches) {
+    const depth = maxBranchUpwardDepth(branch)
+    if (depth === Infinity) return Infinity
+    if (depth > maxUpward) maxUpward = depth
+  }
+  return maxUpward
+}
+
 function compareText (left: string, right: string): number {
   if (left === right) return 0
   return left < right ? -1 : 1
@@ -772,9 +841,11 @@ function runFsGlobSoundness (
 
   const globSync = fs.globSync
   const matchesGlob = path.posix.matchesGlob
-  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'glasshouse-fsglob-'))
+  const sandboxRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'glasshouse-fsglob-'))
+  const cwd = path.join(sandboxRoot, ...FS_SANDBOX_WRAPPER_SEGMENTS)
 
   try {
+    fs.mkdirSync(cwd, { recursive: true })
     for (const file of FIXTURE_FILES) {
       const full = path.join(cwd, file)
       fs.mkdirSync(path.dirname(full), { recursive: true })
@@ -798,13 +869,17 @@ function runFsGlobSoundness (
     let otherParityAnomalies = 0
 
     for (let i = 0; i < draws; i++) {
-      const segCount = 1 + int(3)
+      const segCount = 1 + int(MAX_FS_PATTERN_SEGMENTS)
       const parts: string[] = []
       for (let j = 0; j < segCount; j++) parts.push(pick(FS_PATTERN_TOKENS))
       let pattern = parts.join('/')
       if (int(5) === 0) pattern += '/'
       if (seenPatterns.has(pattern)) continue
       seenPatterns.add(pattern)
+
+      if (maxGlobUpwardDepth(pattern) > FS_SANDBOX_WRAPPER_SEGMENTS.length - 1) {
+        throw new Error(`Generated pattern exceeds sandbox nesting depth: ${pattern}`)
+      }
 
       const entries = (globSync(pattern, { cwd }) as string[]).slice().sort(compareText)
 
@@ -974,7 +1049,7 @@ function runFsGlobSoundness (
       crossRuntimeFsOracle,
     }
   } finally {
-    fs.rmSync(cwd, { recursive: true, force: true })
+    fs.rmSync(sandboxRoot, { recursive: true, force: true })
   }
 }
 
@@ -1079,6 +1154,7 @@ module.exports = {
   renderMarkdown,
   renderCompactJson,
   shrinkFsGlobFileWitness,
+  maxGlobUpwardDepth,
   CORE_PATTERN_SEGMENTS,
   CORE_PATH_SEGMENTS,
 }

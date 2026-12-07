@@ -92,8 +92,8 @@ When `typeof fs.globSync !== 'function'`, the harness records explicit
      `path.posix.matchesGlob('f', 'f/**')` (`false`), `bash -O globstar`, and
      Python `pathlib.Path.glob('f/**')` (`[]`).
    - **Root cause verified in upstream source:** In both Node `v22.x`
-     (`lib/internal/fs/glob.js` lines 404–413) and Node `main`
-     (`src/glob/glob_walker.cc` lines 1488–1496 and 1629–1631), literal-segment
+     (`lib/internal/fs/glob.js` lines 404–413 sync / 610–623 async) and Node `main`
+     (`src/glob/glob_walker.cc` lines 1488–1496 and 1637–1648), literal-segment
      dispatch queues the next index without checking `is_directory`, and
      `VisitDirectory` emits `path` for a trailing globstar **before** checking
      `if (!is_directory ...)`—even though the inline comment explicitly states
