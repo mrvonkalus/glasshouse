@@ -206,4 +206,49 @@ core (embedded IPv4, `inet_aton` / leading-zero octets, zone IDs, malformed
 CIDR masks, non-hex IPv6 hextets, zero-length `::`, 32-bit overflow, and
 cross-family queries). Retained explicitly as a verified null baseline.
 
+---
+
+# Phase 5 — Symbolic Automata v2 null results (cross-runtime equivalences & unambiguous controls)
+
+**Date:** 2026-12-08
+**Targets:** `minimatch@10.2.6`, `picomatch@4.0.5`, Node.js `v22.23.5`
+`path.posix.matchesGlob`, Python `3.12.16` `fnmatch`, and native V8 `RegExp`
+**Harness:** `harnesses/glob-automata-v2.ts` (`docs/GLOB-AUTOMATA-V2.md`)
+
+## Verified zero-drift & zero-ambiguity controls
+
+1. **Node `path.posix.matchesGlob` faithful-DFA validation (`13,380` checks):**
+   `runNodeMatchesGlobFidelityFuzz` compiled `240` seeded and curated POSIX glob
+   patterns (`printable-ascii` and `full-bmp` scalar subsets including Unicode
+   letters/digits/spaces, backslashes, extglobs, globstars, braces, and POSIX
+   classes) and achieved **0 mismatches** and **0 unexpected compilation errors**
+   against live `path.posix.matchesGlob`.
+2. **Formally proven cross-runtime equivalences (`8` scoped proofs, `0` drift across `D`):**
+   - `node-matches-glob` vs `minimatch` on `D_posix_norm` (`printable-ascii`):
+     `[[:digit:]]`, `[[:alnum:]]`, `[[:xdigit:]]` (`4` congruence minterms each).
+   - `node-matches-glob` vs `minimatch` on `D_posix_norm` (`full-bmp` excluding surrogates):
+     `[[:alpha:]]`.
+   - Direct `/^\P{Nd}$/u` vs `/^[^0-9]$/` on `D_posix_norm` (`printable-ascii`).
+   - `node-matches-glob` vs Python `3.12.16` `fnmatch` on `single-segment-posix`:
+     `[!a]` (no dotfile or `.`/`..` segment in domain), `a*.*`, and `a*b*c`
+     (formally proving Python 3.12's suffix-invariant `(?>.*?<fixed>)` atomic
+     groups preserve exact regular language equivalence on single segments).
+3. **Formally proven unambiguous (`EDA = false, IDA = false`) controls (`5` proofs):**
+   - `/^(a?)+b$/` — ECMAScript `RepeatMatcher` terminates zero-length
+     iterations, matching simple-`ε`-path contraction (`linear-or-fast` in V8).
+   - `/^(?:a|ab)*$/` — disambiguated alternation (`b` forces unique factorization).
+   - `minimatch` `a*` (`/^a[^/]*?$/`), `minimatch` `a*b` (`/^a[^/]*?b$/`), and
+     `picomatch` `a*` (`/^a[^/]*?$/`) — formally free of both exponential (EDA)
+     and polynomial (IDA) ambiguity.
+4. **Polynomial IDA without V8 blowup at `k <= 16` (`2` controls):**
+   `/^a*a*b$/` and `minimatch` `a*b*c*d` exhibit formal IDA (`hasEda = false,
+   hasIda = true`) while executing `linear-or-fast` in bounded `k = 4..16` V8 probes.
+
+## Scope limits
+
+All equivalence proofs hold strictly within the declared alphabet (`printable-ascii`
+or surrogate-free `full-bmp`), Domain DFA (`D_posix_norm` or `single-segment-posix`),
+and pinned runtime versions. Unambiguous classifications apply strictly to the
+pure-regular fragment without lookaheads or inner/looped anchors.
+
 

@@ -9,11 +9,13 @@
 import {
   type AlphabetOptions,
   type AlphabetProfile,
+  BMP_SCALAR_CHARSET,
   type CharInterval,
   type CharSet,
   EMPTY_CHARSET,
   FULL_BMP_CHARSET,
   LINE_TERMINATOR_CHARSET,
+  SURROGATE_CHARSET,
   charRange,
   complementCharSet,
   foldAsciiCase,
@@ -34,7 +36,11 @@ export type OutOfFragmentReason =
   | 'unsupported-unicode-property'
   | 'unsupported-word-boundary'
   | 'unsupported-inline-modifier'
+  | 'unsupported-lookahead'
+  | 'unsupported-anchor-in-loop'
+  | 'unsupported-atomic-group'
   | 'unsupported-option'
+  | 'runtime-unavailable'
   | 'quantifier-bound-exceeded'
   | 'parse-error'
   | 'state-limit-exceeded'
@@ -59,6 +65,8 @@ export type ParseRegexOptions = {
   readonly maxQuantifierExpansion?: number
   readonly maxAstNodes?: number
   readonly wrapUnanchored?: boolean
+  readonly allowUnicodeProperties?: boolean
+  readonly preserveStarNesting?: boolean
 }
 
 export type ParseResult =
@@ -66,7 +74,7 @@ export type ParseResult =
       readonly ok: true
       readonly ast: RegexAstNode
       readonly rawAst: RegexAstNode
-      readonly flags: { readonly ignoreCase: boolean; readonly dotAll: boolean }
+      readonly flags: { readonly ignoreCase: boolean; readonly dotAll: boolean; readonly unicode: boolean }
       readonly alphabet: CharSet
       readonly charSets: readonly CharSet[]
     }
@@ -172,11 +180,11 @@ export function mkAltNode (rawBranches: ReadonlyArray<RegexAstNode>): RegexAstNo
   return { kind: 'alt', branches: flat }
 }
 
-export function mkStarNode (body: RegexAstNode): RegexAstNode {
+export function mkStarNode (body: RegexAstNode, preserveStarNesting = false): RegexAstNode {
   if (body.kind === 'empty' || body.kind === 'epsilon') {
     return AST_EPSILON
   }
-  if (body.kind === 'star') {
+  if (!preserveStarNesting && body.kind === 'star') {
     return body
   }
   return { kind: 'star', body }
@@ -332,6 +340,55 @@ function isAsciiLetter (ch: string | undefined): boolean {
   return (c >= 0x41 && c <= 0x5a) || (c >= 0x61 && c <= 0x7a)
 }
 
+const unicodePropBmpCache = new Map<string, CharSet>()
+
+export function resolveUnicodePropertyCharSet (
+  propertyExpr: string,
+  negated: boolean,
+  alphabet: CharSet = BMP_SCALAR_CHARSET
+): CharSet {
+  let posSet = unicodePropBmpCache.get(propertyExpr)
+  if (posSet === undefined) {
+    let re: RegExp
+    try {
+      re = new RegExp(`^\\p{${propertyExpr}}$`, 'u')
+    } catch (err) {
+      throw new FragmentError(
+        'parse-error',
+        `Invalid Unicode property escape '\\${negated ? 'P' : 'p'}{${propertyExpr}}': ${err instanceof Error ? err.message : String(err)}`
+      )
+    }
+    const intervals: CharInterval[] = []
+    for (const [segLo, segHi] of BMP_SCALAR_CHARSET) {
+      let inRun = false
+      let runLo = 0
+      for (let c = segLo; c <= segHi; c++) {
+        if (re.test(String.fromCharCode(c))) {
+          if (!inRun) {
+            runLo = c
+            inRun = true
+          }
+        } else if (inRun) {
+          intervals.push([runLo, c - 1])
+          inRun = false
+        }
+      }
+      if (inRun) {
+        intervals.push([runLo, segHi])
+      }
+    }
+    posSet = normalizeIntervals(intervals)
+    unicodePropBmpCache.set(propertyExpr, posSet)
+  }
+  const resolved = negated
+    ? complementCharSet(posSet, BMP_SCALAR_CHARSET)
+    : posSet
+  return intersectCharSets(resolved, alphabet)
+}
+
+const UNICODE_SYNTAX_CHAR_SET = new Set(['^', '$', '\\', '.', '*', '+', '?', '(', ')', '[', ']', '{', '}', '|', '/'])
+const UNICODE_CLASS_ESCAPE_EXTRA = new Set(['-', ']'])
+
 type ClassAtom =
   | { readonly kind: 'single'; readonly code: number }
   | { readonly kind: 'class'; readonly charset: CharSet }
@@ -340,6 +397,10 @@ class RegexParser {
   private readonly src: string
   private readonly ignoreCase: boolean
   private readonly dotAll: boolean
+  private readonly unicodeMode: boolean
+  private readonly rawFlags: string
+  private readonly allowUnicodeProperties: boolean
+  private readonly preserveStarNesting: boolean
   private readonly alphabet: CharSet
   private readonly maxQuantifierExpansion: number
   private readonly maxAstNodes: number
@@ -353,6 +414,10 @@ class RegexParser {
     src: string,
     ignoreCase: boolean,
     dotAll: boolean,
+    unicodeMode: boolean,
+    rawFlags: string,
+    allowUnicodeProperties: boolean,
+    preserveStarNesting: boolean,
     alphabet: CharSet,
     maxQuantifierExpansion: number,
     maxAstNodes: number
@@ -360,6 +425,10 @@ class RegexParser {
     this.src = src
     this.ignoreCase = ignoreCase
     this.dotAll = dotAll
+    this.unicodeMode = unicodeMode
+    this.rawFlags = rawFlags
+    this.allowUnicodeProperties = allowUnicodeProperties
+    this.preserveStarNesting = preserveStarNesting
     this.alphabet = alphabet
     this.maxQuantifierExpansion = maxQuantifierExpansion
     this.maxAstNodes = maxAstNodes
@@ -449,7 +518,7 @@ class RegexParser {
   }
 
   private makeStar (body: RegexAstNode): RegexAstNode {
-    const node = mkStarNode(body)
+    const node = mkStarNode(body, this.preserveStarNesting)
     if (node.kind !== 'star' || node === body) {
       return node
     }
@@ -485,6 +554,16 @@ class RegexParser {
         'parse-error',
         `Invalid '\\k' escape in RegExp containing named capturing group(s)`
       )
+    }
+    if (this.unicodeMode) {
+      try {
+        void new RegExp(this.src, this.rawFlags)
+      } catch (err) {
+        throw new FragmentError(
+          'parse-error',
+          err instanceof Error ? err.message : String(err)
+        )
+      }
     }
     return node
   }
@@ -578,7 +657,14 @@ class RegexParser {
     }
 
     this.pos++
-    const set = this.finalizeSingleChar(ch.charCodeAt(0))
+    const code = ch.charCodeAt(0)
+    if (this.unicodeMode && code >= 0xd800 && code <= 0xdfff) {
+      throw new FragmentError(
+        'unsupported-unicode-property',
+        `Literal surrogate/astral code unit U+${code.toString(16).toUpperCase()} at offset ${this.pos - 1} is outside the BMP scalar alphabet`
+      )
+    }
+    const set = this.finalizeSingleChar(code)
     return { atom: mkCharSetNode(set), isAssertion: false }
   }
 
@@ -699,10 +785,15 @@ class RegexParser {
     }
 
     if ((ch === 'p' || ch === 'P') && this.src[this.pos] === '{') {
-      throw new FragmentError(
-        'unsupported-unicode-property',
-        `Unicode property escape '\\${ch}{...}' at offset ${escPos} is outside the supported fragment`
-      )
+      if (!this.allowUnicodeProperties || !this.unicodeMode) {
+        throw new FragmentError(
+          'unsupported-unicode-property',
+          `Unicode property escape '\\${ch}{...}' at offset ${escPos} is outside the supported fragment`
+        )
+      }
+      const propExpr = this.readBracedProperty(escPos, ch)
+      const cs = resolveUnicodePropertyCharSet(propExpr, ch === 'P', this.alphabet)
+      return mkCharSetNode(cs)
     }
 
     if (ch === 'k') {
@@ -711,6 +802,9 @@ class RegexParser {
           'unsupported-backreference',
           `Named backreference '\\k<...>' at offset ${escPos} is outside the supported fragment`
         )
+      }
+      if (this.unicodeMode) {
+        throw new FragmentError('parse-error', `Invalid '\\k' escape under /u at offset ${escPos}`)
       }
       this.sawBareK = true
     }
@@ -743,6 +837,21 @@ class RegexParser {
     return mkCharSetNode(this.finalizeSingleChar(code))
   }
 
+  private readBracedProperty (escPos: number, kind: 'p' | 'P'): string {
+    // Consume '{'
+    this.pos++
+    const closeIdx = this.src.indexOf('}', this.pos)
+    if (closeIdx === -1) {
+      throw new FragmentError('parse-error', `Unterminated Unicode property escape '\\${kind}{' at offset ${escPos}`)
+    }
+    const propExpr = this.src.slice(this.pos, closeIdx)
+    this.pos = closeIdx + 1
+    if (propExpr.length === 0) {
+      throw new FragmentError('parse-error', `Empty Unicode property escape '\\${kind}{}' at offset ${escPos}`)
+    }
+    return propExpr
+  }
+
   private decodeSimpleOrHexEscape (ch: string, inCharClass: boolean): number {
     switch (ch) {
       case 'n': return 0x0a
@@ -750,16 +859,49 @@ class RegexParser {
       case 't': return 0x09
       case 'f': return 0x0c
       case 'v': return 0x0b
-      case 'b': return inCharClass ? 0x08 : ch.charCodeAt(0)
+      case 'b': {
+        if (inCharClass) return 0x08
+        if (this.unicodeMode) {
+          throw new FragmentError('parse-error', `Invalid escape '\\b' in /u mode at offset ${this.pos - 1}`)
+        }
+        return ch.charCodeAt(0)
+      }
       case 'x': {
         if (isHexDigit(this.src[this.pos]) && isHexDigit(this.src[this.pos + 1])) {
           const hex = this.src.slice(this.pos, this.pos + 2)
           this.pos += 2
           return parseInt(hex, 16)
         }
+        if (this.unicodeMode) {
+          throw new FragmentError('parse-error', `Invalid hex escape '\\x' in /u mode at offset ${this.pos - 1}`)
+        }
         return 0x78 // Annex B identity escape 'x'
       }
       case 'u': {
+        if (this.unicodeMode && this.src[this.pos] === '{') {
+          const braceStart = this.pos
+          this.pos++
+          const closeIdx = this.src.indexOf('}', this.pos)
+          if (closeIdx === -1 || closeIdx === this.pos) {
+            throw new FragmentError('parse-error', `Invalid Unicode code point escape '\\u{' at offset ${braceStart - 1}`)
+          }
+          const hex = this.src.slice(this.pos, closeIdx)
+          if (!/^[0-9A-Fa-f]+$/.test(hex)) {
+            throw new FragmentError('parse-error', `Invalid hex digits in '\\u{${hex}}' at offset ${braceStart - 1}`)
+          }
+          const cp = parseInt(hex, 16)
+          if (cp > 0x10ffff) {
+            throw new FragmentError('parse-error', `Unicode code point U+${hex} out of range at offset ${braceStart - 1}`)
+          }
+          this.pos = closeIdx + 1
+          if (cp > 0xffff) {
+            throw new FragmentError(
+              'unsupported-unicode-property',
+              `Astral Unicode code point '\\u{${hex}}' (U+${cp.toString(16).toUpperCase()}) is outside the BMP alphabet`
+            )
+          }
+          return cp
+        }
         if (
           isHexDigit(this.src[this.pos]) &&
           isHexDigit(this.src[this.pos + 1]) &&
@@ -768,13 +910,23 @@ class RegexParser {
         ) {
           const hex = this.src.slice(this.pos, this.pos + 4)
           this.pos += 4
-          return parseInt(hex, 16)
+          const code = parseInt(hex, 16)
+          if (this.unicodeMode && code >= 0xd800 && code <= 0xdfff) {
+            throw new FragmentError(
+              'unsupported-unicode-property',
+              `UTF-16 surrogate escape '\\u${hex}' is excluded from the BMP scalar alphabet`
+            )
+          }
+          return code
+        }
+        if (this.unicodeMode) {
+          throw new FragmentError('parse-error', `Invalid Unicode escape '\\u' in /u mode at offset ${this.pos - 1}`)
         }
         return 0x75 // Annex B identity escape 'u'
       }
       case 'c': {
         const next = this.src[this.pos]
-        if (isAsciiLetter(next) || (inCharClass && (isDigit(next) || next === '_'))) {
+        if (isAsciiLetter(next) || (!this.unicodeMode && inCharClass && (isDigit(next) || next === '_'))) {
           this.pos++
           return next.charCodeAt(0) % 32
         }
@@ -782,8 +934,18 @@ class RegexParser {
         // or literal 'c' inside; reject as parse-error to avoid subtle drift.
         throw new FragmentError('parse-error', `Invalid control escape '\\c' at offset ${this.pos - 1}`)
       }
-      default:
+      default: {
+        if (this.unicodeMode) {
+          const allowed = UNICODE_SYNTAX_CHAR_SET.has(ch) || (inCharClass && UNICODE_CLASS_ESCAPE_EXTRA.has(ch))
+          if (!allowed) {
+            throw new FragmentError(
+              'parse-error',
+              `Invalid escape '\\${ch}' under /u flag at offset ${this.pos - 1}`
+            )
+          }
+        }
         return ch.charCodeAt(0)
+      }
     }
   }
 
@@ -819,6 +981,12 @@ class RegexParser {
           }
           intervals.push([left.code, right.code])
         } else {
+          if (this.unicodeMode) {
+            throw new FragmentError(
+              'parse-error',
+              `Invalid character class range involving character class shorthand under /u at offset ${openPos}`
+            )
+          }
           // ES2022 Annex B non-unicode mode: range involving shorthand class treats '-' literally
           this.pushClassAtom(left, intervals)
           intervals.push([0x2d, 0x2d])
@@ -839,8 +1007,9 @@ class RegexParser {
     if (this.ignoreCase) {
       posSet = foldAsciiCase(posSet)
     }
+    const universe = this.unicodeMode ? BMP_SCALAR_CHARSET : FULL_BMP_CHARSET
     const resolved = negated
-      ? complementCharSet(posSet, FULL_BMP_CHARSET)
+      ? complementCharSet(posSet, universe)
       : posSet
     return mkCharSetNode(intersectCharSets(resolved, this.alphabet))
   }
@@ -859,7 +1028,14 @@ class RegexParser {
     const ch = this.src[this.pos]
     if (ch !== '\\') {
       this.pos++
-      return { kind: 'single', code: ch.charCodeAt(0) }
+      const code = ch.charCodeAt(0)
+      if (this.unicodeMode && code >= 0xd800 && code <= 0xdfff) {
+        throw new FragmentError(
+          'unsupported-unicode-property',
+          `Literal surrogate/astral code unit U+${code.toString(16).toUpperCase()} inside character class is outside the BMP scalar alphabet`
+        )
+      }
+      return { kind: 'single', code }
     }
 
     const escPos = this.pos
@@ -872,10 +1048,15 @@ class RegexParser {
     this.pos++
 
     if ((next === 'p' || next === 'P') && this.src[this.pos] === '{') {
-      throw new FragmentError(
-        'unsupported-unicode-property',
-        `Unicode property escape '\\${next}{...}' inside character class at offset ${escPos}`
-      )
+      if (!this.allowUnicodeProperties || !this.unicodeMode) {
+        throw new FragmentError(
+          'unsupported-unicode-property',
+          `Unicode property escape '\\${next}{...}' inside character class at offset ${escPos}`
+        )
+      }
+      const propExpr = this.readBracedProperty(escPos, next)
+      const cs = resolveUnicodePropertyCharSet(propExpr, next === 'P', BMP_SCALAR_CHARSET)
+      return { kind: 'class', charset: cs }
     }
 
     if (next === 'd') return { kind: 'class', charset: DIGIT_CHARSET }
@@ -885,8 +1066,18 @@ class RegexParser {
     if (next === 's') return { kind: 'class', charset: SPACE_CHARSET }
     if (next === 'S') return { kind: 'class', charset: NON_SPACE_CHARSET }
 
+    if (this.unicodeMode && next === '0') {
+      if (isDigit(this.src[this.pos])) {
+        throw new FragmentError(
+          'parse-error',
+          `Legacy octal escape '\\0${this.src[this.pos]}' inside character class is invalid under /u at offset ${escPos}`
+        )
+      }
+      return { kind: 'single', code: 0x00 }
+    }
+
     // Legacy octal inside [...] in non-unicode Annex B mode
-    if (isOctalDigit(next)) {
+    if (!this.unicodeMode && isOctalDigit(next)) {
       let val = next.charCodeAt(0) - 0x30
       if (isOctalDigit(this.src[this.pos])) {
         const d2 = this.src.charCodeAt(this.pos) - 0x30
@@ -901,6 +1092,9 @@ class RegexParser {
     }
 
     if (next === 'k') {
+      if (this.unicodeMode) {
+        throw new FragmentError('parse-error', `Invalid '\\k' escape inside character class under /u at offset ${escPos}`)
+      }
       this.sawBareK = true
     }
 
@@ -1022,7 +1216,14 @@ class RegexParser {
 
     // Quantifiers on lookahead assertions in Annex B non-unicode mode:
     // min === 0 always succeeds (0-repetition matches ε); min >= 1 is idempotent.
+    // Under /u mode, assertions are not quantifiable in ECMAScript.
     if (isAssertion) {
+      if (this.unicodeMode) {
+        throw new FragmentError(
+          'parse-error',
+          `Assertion cannot be quantified under /u flag at offset ${qStart}`
+        )
+      }
       return min === 0 ? AST_EPSILON : atom
     }
 
@@ -1085,18 +1286,25 @@ export function parseRegex (
     }
   }
 
+  const allowUnicodeProperties = Boolean(options.allowUnicodeProperties)
+  const preserveStarNesting = Boolean(options.preserveStarNesting)
+
   const alphaOpts: AlphabetOptions = {
     profile: options.alphabetProfile ?? 'printable-ascii',
     includeLineTerminators: options.includeLineTerminators ?? false,
+    excludeSurrogates: allowUnicodeProperties,
   }
-  const alphabet = options.alphabet !== undefined
+  let alphabet = options.alphabet !== undefined
     ? normalizeIntervals(options.alphabet)
     : resolveAlphabet(alphaOpts)
+  if (allowUnicodeProperties) {
+    alphabet = subtractCharSets(alphabet, SURROGATE_CHARSET)
+  }
   if (isCharSetEmpty(alphabet)) {
     return {
       ok: false,
       reason: 'parse-error',
-      detail: 'Custom alphabet cannot be empty',
+      detail: 'Custom alphabet cannot be empty (after excluding UTF-16 surrogates)',
     }
   }
   const maxQuantifierExpansion = options.maxQuantifierExpansion ?? DEFAULT_MAX_QUANTIFIER_EXPANSION
@@ -1107,6 +1315,7 @@ export function parseRegex (
   const seenFlags = new Set<string>()
   let ignoreCase = false
   let dotAll = false
+  let unicodeMode = false
 
   for (const flag of flags) {
     if (seenFlags.has(flag)) {
@@ -1122,7 +1331,24 @@ export function parseRegex (
       ignoreCase = true
     } else if (flag === 's') {
       dotAll = true
-    } else if (flag === 'u' || flag === 'v') {
+    } else if (flag === 'u') {
+      if (allowUnicodeProperties) {
+        unicodeMode = true
+      } else {
+        if (hasUnicodePropertyEscape(source)) {
+          return {
+            ok: false,
+            reason: 'unsupported-unicode-property',
+            detail: `RegExp uses Unicode property escape \\p{...}/\\P{...} under /u`,
+          }
+        }
+        return {
+          ok: false,
+          reason: 'unsupported-flag',
+          detail: `RegExp flag '/u' is outside the supported fragment {'i', 's'}`,
+        }
+      }
+    } else if (flag === 'v') {
       if (hasUnicodePropertyEscape(source)) {
         return {
           ok: false,
@@ -1139,7 +1365,7 @@ export function parseRegex (
       return {
         ok: false,
         reason: 'unsupported-flag',
-        detail: `RegExp flag '/${flag}' is outside the supported fragment {'i', 's'}`,
+        detail: `RegExp flag '/${flag}' is outside the supported fragment {'i', 's'${allowUnicodeProperties ? ", 'u'" : ''}}`,
       }
     } else {
       return {
@@ -1158,11 +1384,23 @@ export function parseRegex (
     }
   }
 
+  if (ignoreCase && (unicodeMode || hasUnicodePropertyEscape(source))) {
+    return {
+      ok: false,
+      reason: 'unsupported-flag',
+      detail: 'Flag /i is not supported with /u or Unicode property escapes to guarantee sound Unicode case folding',
+    }
+  }
+
   try {
     const parser = new RegexParser(
       source,
       ignoreCase,
       dotAll,
+      unicodeMode,
+      flags,
+      allowUnicodeProperties,
+      preserveStarNesting,
       alphabet,
       maxQuantifierExpansion,
       maxAstNodes
@@ -1188,7 +1426,7 @@ export function parseRegex (
       ok: true,
       ast,
       rawAst,
-      flags: { ignoreCase, dotAll },
+      flags: { ignoreCase, dotAll, unicode: unicodeMode },
       alphabet,
       charSets,
     }

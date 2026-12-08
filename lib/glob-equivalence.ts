@@ -79,6 +79,7 @@ export type EquivalenceOptions = {
   readonly domain?: DomainName
   readonly alphabetProfile?: AlphabetProfile
   readonly includeLineTerminators?: boolean
+  readonly allowUnicodeProperties?: boolean
   readonly maxQuantifierExpansion?: number
   readonly maxAstNodes?: number
   readonly maxDfaStates?: number
@@ -190,7 +191,7 @@ function escapeRegexLiteral (s: string): string {
   return s.replace(/[-[\]{}()*+?.,\\^$|#\s/]/g, '\\$&')
 }
 
-function collectStringCharSets (text: string, out: CharSet[]): void {
+export function collectStringCharSets (text: string, out: CharSet[]): void {
   for (let i = 0; i < text.length; i++) {
     out.push(singleChar(text.charCodeAt(i)))
   }
@@ -256,7 +257,7 @@ function validateMinimatchOptions (
   return { ok: true }
 }
 
-function validatePicomatchOptions (
+export function validatePicomatchOptions (
   opts: GlobMatcherOptions
 ): { ok: true } | { ok: false; detail: string } {
   for (const [key, value] of Object.entries(opts)) {
@@ -445,7 +446,7 @@ type PreparedMinimatchSeg =
   | { readonly kind: 'literal'; readonly text: string }
   | { readonly kind: 'regex'; readonly parsed: Extract<ParseResult, { ok: true }>; readonly rawRe: RegExp }
 
-type PreparedMinimatch =
+export type PreparedMinimatch =
   | {
       readonly ok: true
       readonly mode: 'comment' | 'empty'
@@ -470,7 +471,7 @@ type PreparedMinimatch =
       readonly detail: string
     }
 
-function prepareMinimatchFaithful (
+export function prepareMinimatchFaithful (
   pattern: string,
   mmOpts: GlobMatcherOptions,
   parseOpts: ParseRegexOptions
@@ -479,7 +480,14 @@ function prepareMinimatchFaithful (
   if (!optCheck.ok) {
     return { ok: false, reason: 'unsupported-option', detail: optCheck.detail }
   }
+  return prepareMinimatchInternal(pattern, mmOpts, parseOpts)
+}
 
+export function prepareMinimatchInternal (
+  pattern: string,
+  mmOpts: GlobMatcherOptions,
+  parseOpts: ParseRegexOptions
+): PreparedMinimatch {
   let mm: InstanceType<typeof Minimatch>
   try {
     mm = new Minimatch(pattern, { platform: 'linux', ...mmOpts } as MinimatchOptions)
@@ -491,7 +499,12 @@ function prepareMinimatchFaithful (
     }
   }
 
-  const makeReObj = mm.makeRe()
+  let makeReObj: RegExp | false = false
+  try {
+    makeReObj = mm.makeRe()
+  } catch {
+    makeReObj = false
+  }
   const charSets: CharSet[] = [SLASH_CHARSET, DOT_CHARSET]
 
   if (mm.comment) {
@@ -629,7 +642,7 @@ function dfaAtLeastSlashRuns (
   }
 }
 
-function buildPreparedMinimatchDfa (
+export function buildPreparedMinimatchDfa (
   prep: Extract<PreparedMinimatch, { ok: true }>,
   partition: MintermPartition,
   budget: DfaBudget
@@ -1048,6 +1061,7 @@ export function compileMinimatchFaithful (
   options: {
     readonly alphabetProfile?: AlphabetProfile
     readonly includeLineTerminators?: boolean
+    readonly allowUnicodeProperties?: boolean
     readonly maxQuantifierExpansion?: number
     readonly maxAstNodes?: number
     readonly maxDfaStates?: number
@@ -1055,12 +1069,15 @@ export function compileMinimatchFaithful (
     readonly maxDerivativeSteps?: number
   } = {}
 ): FaithfulCompileResult {
+  const allowUnicodeProperties = Boolean(options.allowUnicodeProperties)
   const alphabet = resolveAlphabet({
     profile: options.alphabetProfile ?? 'printable-ascii',
     includeLineTerminators: options.includeLineTerminators ?? false,
+    excludeSurrogates: allowUnicodeProperties,
   })
   const parseOpts: ParseRegexOptions = {
     alphabet,
+    allowUnicodeProperties,
     maxQuantifierExpansion: options.maxQuantifierExpansion ?? DEFAULT_MAX_QUANTIFIER_EXPANSION,
     maxAstNodes: options.maxAstNodes ?? DEFAULT_MAX_AST_NODES,
   }
@@ -1097,6 +1114,7 @@ export function compilePicomatchFaithful (
   options: {
     readonly alphabetProfile?: AlphabetProfile
     readonly includeLineTerminators?: boolean
+    readonly allowUnicodeProperties?: boolean
     readonly maxQuantifierExpansion?: number
     readonly maxAstNodes?: number
     readonly maxDfaStates?: number
@@ -1120,12 +1138,15 @@ export function compilePicomatchFaithful (
     }
   }
 
+  const allowUnicodeProperties = Boolean(options.allowUnicodeProperties)
   const alphabet = resolveAlphabet({
     profile: options.alphabetProfile ?? 'printable-ascii',
     includeLineTerminators: options.includeLineTerminators ?? false,
+    excludeSurrogates: allowUnicodeProperties,
   })
   const parseOpts: ParseRegexOptions = {
     alphabet,
+    allowUnicodeProperties,
     maxQuantifierExpansion: options.maxQuantifierExpansion ?? DEFAULT_MAX_QUANTIFIER_EXPANSION,
     maxAstNodes: options.maxAstNodes ?? DEFAULT_MAX_AST_NODES,
   }
@@ -1178,6 +1199,7 @@ export function checkRegexEquivalence (
     readonly domain?: DomainName
     readonly alphabetProfile?: AlphabetProfile
     readonly includeLineTerminators?: boolean
+    readonly allowUnicodeProperties?: boolean
     readonly maxQuantifierExpansion?: number
     readonly maxAstNodes?: number
     readonly maxDfaStates?: number
@@ -1199,12 +1221,15 @@ export function checkRegexEquivalence (
       readonly detail: string
     } {
   const domain = options.domain ?? 'normalized-posix-path'
+  const allowUnicodeProperties = Boolean(options.allowUnicodeProperties)
   const alphabet = resolveAlphabet({
     profile: options.alphabetProfile ?? 'printable-ascii',
     includeLineTerminators: options.includeLineTerminators ?? false,
+    excludeSurrogates: allowUnicodeProperties,
   })
   const parseOpts: ParseRegexOptions = {
     alphabet,
+    allowUnicodeProperties,
     maxQuantifierExpansion: options.maxQuantifierExpansion ?? DEFAULT_MAX_QUANTIFIER_EXPANSION,
     maxAstNodes: options.maxAstNodes ?? DEFAULT_MAX_AST_NODES,
   }
@@ -1295,13 +1320,19 @@ export function checkGlobEquivalence (
   const domain: DomainName = options.domain ?? 'normalized-posix-path'
   const alphabetProfile: AlphabetProfile = options.alphabetProfile ?? 'printable-ascii'
   const includeLineTerminators = Boolean(options.includeLineTerminators)
+  const allowUnicodeProperties = Boolean(options.allowUnicodeProperties)
   const shared = options.options ?? {}
   const mmOpts: GlobMatcherOptions = { ...shared, ...(options.minimatchOptions ?? {}) }
   const pmOpts: GlobMatcherOptions = { ...shared, ...(options.picomatchOptions ?? {}) }
 
-  const alphabet = resolveAlphabet({ profile: alphabetProfile, includeLineTerminators })
+  const alphabet = resolveAlphabet({
+    profile: alphabetProfile,
+    includeLineTerminators,
+    excludeSurrogates: allowUnicodeProperties,
+  })
   const parseOpts: ParseRegexOptions = {
     alphabet,
+    allowUnicodeProperties,
     maxQuantifierExpansion: options.maxQuantifierExpansion ?? DEFAULT_MAX_QUANTIFIER_EXPANSION,
     maxAstNodes: options.maxAstNodes ?? DEFAULT_MAX_AST_NODES,
   }

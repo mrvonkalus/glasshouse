@@ -230,4 +230,36 @@ pairs (`seed = 4040`, all inputs `<= 128` chars; `11,105` library evaluations,
 
 **Nothing submitted upstream. Nothing posted. No PR opened on external repositories.**
 
+---
+
+# Bug hunt session log — 2026-12-08 (Symbolic Automata v2: Unicode/POSIX, 4-Runtime Equivalence, & ReDoS Ambiguity)
+
+Method: extended Stage 4 symbolic automata (`docs/GLOB-AUTOMATA-V2.md`,
+`harnesses/glob-automata-v2.ts`) with opt-in BMP-scalar Unicode/POSIX property
+support (`allowUnicodeProperties: true`, surrogates `0xD800..0xDFFF` excluded),
+a Python 3.12 `fnmatch.translate` adapter (`lib/python-regex-adapter.ts` with
+suffix-invariant `(?>.*?)` lowering), a faithful Node `path.posix.matchesGlob`
+DFA model (`lib/glob-cross-runtime-automata.ts`, validated over `13,380` live
+checks with `0` mismatches), and pure-regular `Q × Q` EDA/IDA ambiguity
+analysis with `dfaComplement` `(u, v, w)` failing-suffix synthesis and bounded
+`node:vm` V8 scaling probes (`lib/regex-ambiguity.ts`).
+
+## Scoreboard (Session 5)
+
+| # | Target | Finding (Formal Witness / Classification) | Real? | Novel? |
+|---|---|---|---|---|
+| 26 | `minimatch@10.2.6` & Node `v22.23.5` `path.posix.matchesGlob` | `[[:print:]]` emits unnegated `[\p{C}]/u` (control chars) instead of `[^\p{C}]/u`, rejecting printable `'a'` (`Type II` witness `"a"` vs `picomatch { posix: true }`) | **Yes** | **No** — closed unmerged PR `isaacs/minimatch#309` (*"fix: [:print:] class matches printable characters, not control"*); reproduces on `minimatch@10.2.6` & Node `v22.23.5` |
+| 27 | `minimatch@10.2.6` / Node `path.posix.matchesGlob` vs `picomatch@4.0.5` (`{ posix: true }`) | `[[:punct:]]` diverges even on `printable-ascii`: `[\p{P}]/u` accepts `'\\'` and rejects Unicode Symbol `'$'` (`$+<=>^`|~`), whereas `picomatch` accepts `'$'` and omits `'\\'` (`Type I: "\\"`, `Type II: "$"`) | Semantic / spec drift | Expected by `[\p{P}]` vs POSIX ASCII punctuation table (plus `picomatch` `\\-` range escaping) |
+| 28 | Node `path.posix.matchesGlob` / `minimatch` vs `picomatch` (`full-bmp` scalar) | Unicode POSIX classes match BMP non-ASCII characters (`[[:alpha:]]` → `"ª"`, `[[:digit:]]` → `"٠"`, `[[:space:]]` → `"\n"` / `"\u00a0"`), whereas `picomatch` matches ASCII-only plus `input === glob` | Documented / expected drift | Expected by `/u` Unicode properties vs ASCII character classes |
+| 29 | 4-runtime equivalence (`minimatch`, `picomatch`, Node `matchesGlob`, Python `3.12.16` `fnmatch`) | Globally shortest `≺`-minimal live-verified witnesses: `[^a]` → `("b", "a")` (Node vs Python), `[!a]*` → `∅ / ".a"` (Node vs Python), `[[:alpha:]]` → `("a", "a]")` (Node vs Python), `a*` → `"a/a"` (Python vs Node slash-crossing), `a\b` → `("a/b", "ab")` (Node separator dialect vs `minimatch`) | **Yes** | **No** — cross-runtime dialect & `nodejs/node#67322` / `picomatch#187,#71,#207` tracked behaviors |
+| 30 | V8 RegExp & `minimatch` extglobs (`lib/regex-ambiguity.ts`) | `Q × Q` EDA cycle detection + `dfaComplement` `(u, v, w)` witnesses with V8 `k = 4..16` blowup confirmed: `/^(a+)+$/` (`"aa"`, `"aa"`, `"b"`), `/^(a\|aa)+$/` (`"aa"`, `"aaa"`, `"b"`), `/^(a*)*b$/` (`"a"`, `"a"`, `""`), `/^(?:a\|ab\|ba)*$/` (`"a"`, `"abaa"`, `"c"`), `+(a\|aa)`, `*(a*)` (`"a"`, `"aa"`, `"/"`), `*(a*a)`; polynomial IDA (`hasEda=false, hasIda=true`) on `/^a*a*b$/` and `a*b*c*d` | **Yes** | **No** — known catastrophic backtracking class (`isaacs/minimatch#118`/`#280`/`#296`/`#313` `GHSA-mh99-v99m-4gvg`, `micromatch/picomatch` `PR #257` `GHSA-fc5q-39xc-vjpf`) |
+
+## Epistemic Hygiene & Soundness Notes (Session 5)
+
+- **Preserved `Node` `optimizationLevel: 2` soundness boundary:** `path.posix.matchesGlob` performs `..` parent-traversal cancellation (`a/../b` → `b`), which is context-free on paths with `..`. Sound equivalence proofs (`status: "equivalent"`) involving `node-matches-glob` are strictly scoped to `normalized-posix-path` and `single-segment-posix`; `nonempty-segments` / `unrestricted-ascii` still emit live-verified counterexamples (e.g., `**` → `""`) while aborting unwitnessed pairs cleanly as `unsupported-option`.
+- **Preserved star-nesting & ECMAScript empty-loop semantics:** `lib/regex-ambiguity.ts` uses `preserveStarNesting: true` so `(a*)*` is not collapsed to `a*` before NFA construction, and uses simple-`ε`-path contraction so ECMAScript `RepeatMatcher` empty-iteration termination is preserved (`/^(a?)+b$/` stays formally unambiguous and `linear-or-fast` in V8).
+- **Graceful Python degradation:** Verified explicitly via nonexistent `python3` binary mock returning structured `runtime-unavailable` provenance without fabricating live Python checks.
+
+**Nothing submitted upstream. Nothing posted. No PR opened on external repositories.**
+
 
