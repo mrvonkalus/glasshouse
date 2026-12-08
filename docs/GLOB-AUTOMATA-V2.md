@@ -56,14 +56,15 @@ When `allowUnicodeProperties: true`:
 
 ## 2. Python 3.12 `fnmatch.translate` Adapter (`lib/python-regex-adapter.ts`)
 
-Python 3.12's `fnmatch.translate(pattern)` emits regexes of the form
-`(?s:<body>)\Z` executed with `re.compile(...).match(name)`:
+Python `fnmatch.translate(pattern)` emits regexes of the form
+`(?s:<body>)\Z` on Python `<= 3.13` and `(?s:<body>)\z` on Python `>= 3.14`,
+executed with `re.compile(...).match(name)`:
 
 - **Inline & Anchor Semantics:** `(?s:...)` activates `dotAll` (`.` matches
   every character in `Σ` including `\n`, whereas unflagged Python `.` excludes
-  only `\n`). `\Z` and `\A` translate directly to `AST_END_ANCHOR` and
-  `AST_START_ANCHOR`. Unsupported inline flags (`(?i:...)`, `(?m:...)`),
-  lookbehinds, backreferences, and `\b` / `\B` return structured
+  only `\n`). `\Z`, `\z` (Python `3.14+`), and `\A` translate directly to
+  `AST_END_ANCHOR` and `AST_START_ANCHOR`. Unsupported inline flags (`(?i:...)`,
+  `(?m:...)`), lookbehinds, backreferences, and `\b` / `\B` return structured
   `out-of-fragment` reasons.
 - **Python Character Classes:** Follows Python `re` bracket rules (`]`
   immediately after `[` or `[^` is a literal `]` in `[]a]` and `[!]]`,

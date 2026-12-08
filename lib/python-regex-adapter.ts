@@ -93,7 +93,7 @@ export type PythonBatchEvalResult =
 export type ParsePythonRegexOptions = ParseRegexOptions & {
   /**
    * Matches Python `re.compile(pat).match(s)` semantics (start-anchored at
-   * offset 0, unanchored at end unless `\Z` or `$` is present). Defaults to `true`.
+   * offset 0, unanchored at end unless `\Z`, `\z` (Python 3.14+), or `$` is present). Defaults to `true`.
    */
   readonly implicitMatchAnchor?: boolean
 }
@@ -736,7 +736,7 @@ class PythonRegexParser {
     if (ch === 'A') {
       return { atom: wrapAst(AST_START_ANCHOR), isAssertion: true }
     }
-    if (ch === 'Z') {
+    if (ch === 'Z' || ch === 'z') {
       return { atom: wrapAst(AST_END_ANCHOR), isAssertion: true }
     }
     if (ch === 'b' || ch === 'B') {

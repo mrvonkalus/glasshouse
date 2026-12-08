@@ -226,11 +226,28 @@ test('python-regex-adapter: translates Python 3.12 fnmatch.translate constructs,
     ['a++', 'unsupported-atomic-group'],
     ['a{99}', 'quantifier-bound-exceeded'],
     ['[unclosed', 'parse-error'],
+    ['[\\z]', 'parse-error'],
   ]
   for (const [pyRe, expectedReason] of oofCases) {
     const res = parsePythonRegex(pyRe, { alphabet: alpha })
     assert.equal(res.ok, false, `Expected ${pyRe} to be out-of-fragment`)
     assert.equal(res.reason, expectedReason, `For ${pyRe}: expected ${expectedReason}, got ${res.reason}`)
+  }
+
+  // Python >= 3.14 strict end-of-string anchor `\z` maps identically to `AST_END_ANCHOR`
+  const py314Parsed = parsePythonRegex('(?s:[\\^a])\\z', { alphabet: alpha })
+  assert.equal(py314Parsed.ok, true)
+  if (py314Parsed.ok) {
+    const part314 = partitionMinterms(py314Parsed.charSets, alpha)
+    const dfa314 = compileRegexToDfa(py314Parsed, part314)
+    assert.equal(dfa314.ok, true)
+    if (dfa314.ok) {
+      assert.equal(dfaAccepts(dfa314.dfa, part314, 'a'), true)
+      assert.equal(dfaAccepts(dfa314.dfa, part314, '^'), true)
+      assert.equal(dfaAccepts(dfa314.dfa, part314, 'b'), false)
+      assert.equal(dfaAccepts(dfa314.dfa, part314, 'aa'), false)
+      assert.equal(dfaAccepts(dfa314.dfa, part314, ''), false)
+    }
   }
 
   // Graceful degradation when python3 binary is missing
@@ -274,10 +291,12 @@ test('python-regex-adapter: translates Python 3.12 fnmatch.translate constructs,
     assert.equal(batch.status, 'available')
     if (batch.status === 'available') {
       for (const pat of pats) {
+        // Python >= 3.14 switched fnmatch.translate()'s trailing anchor from \Z to \z;
+        // both denote exact end-of-string and parse identically to AST_END_ANCHOR.
         assert.equal(
           python312FnmatchTranslate(pat),
-          batch.translations[pat],
-          `python312FnmatchTranslate diverged from live Python 3.12 fnmatch.translate on ${JSON.stringify(pat)}`
+          batch.translations[pat].replace(/\\z$/, '\\Z'),
+          `python312FnmatchTranslate diverged from live Python fnmatch.translate (${liveDet.version}) on ${JSON.stringify(pat)}`
         )
       }
     }
