@@ -230,4 +230,30 @@ pairs (`seed = 4040`, all inputs `<= 128` chars; `11,105` library evaluations,
 
 **Nothing submitted upstream. Nothing posted. No PR opened on external repositories.**
 
+---
 
+# Upstream patch verification & triage corrections — 2026-12-08
+
+Audited all four Session 4 candidate-novel CIDR/IP clusters against live upstream
+`HEAD` clones (`2026-12-08`) and read-only GitHub tracker checks (confirming zero
+new matching issues, PRs, or commits since `2026-12-06`). Full maintainer drafts,
+reproducers, test counts, and exported `git diff` patches live in
+`docs/UPSTREAM-CIDR-DRAFTS.md` and `patches/`.
+
+## Upstream `HEAD` audit & before/after test results
+
+| Repo | `HEAD` SHA | Baseline | Unpatched w/ New Tests | Patched | Patch File |
+|---|---|---|---|---|---|
+| `rs/node-netmask` | `21ed15e7052069ddd9fdfa845d330e5917dd52f4` | `288 passing` | `289 passing, 10 failing` | `299 passing, 0 failing` (`tsc --noEmit` clean) | `patches/netmask-strict-parsing.patch` |
+| `keverw/range_check` | `8fd9a23bc2461f721dd2d9b93065f95407ea9f2f` | `12 pass, 0 fail` (`113 expect()`) | `12 pass, 3 fail` (`120 expect()`) | `15 pass, 0 fail` (`162 expect()`; `tsc --skipLibCheck` & `prettier --check` clean) | `patches/range-check-inrange-validation.patch` |
+| `ortexx/ip-cidr` | `703dbceff6221a490ed7737485938515a6f5e70e` | `36 passing` | `36 passing, 4 failing` | `40 passing, 0 failing` | `patches/ip-cidr-ipv6-dotted-quad.patch` |
+| `TritonDataCenter/node-ip6addr` | `b76beda6a445b31bb7e97d8a5d65024ef72300df` | `247 / 247 pass` | `247 pass, 14 fail` (`261` assertions) | `261 / 261 pass, 0 fail` | `patches/ip6addr-strict-parsing.patch` |
+
+## Honest triage downgrades & scope corrections caught on upstream `HEAD`
+
+- **Downgraded `netmask` valid zoned IPv6 stripping (`fe80::1%eth0`, `fe80::1%eth0/64`) to documented dialect.** Inspecting `rs/node-netmask/README.md:72` showed `'fe80::1%eth0' // Zone IDs are stripped.` is explicitly documented constructor behavior. `patches/netmask-strict-parsing.patch` preserves valid RFC 6874 unreserved zone stripping (`[A-Za-z0-9._~-]+`) and rejects only empty (`fe80::1%`) and malformed zone suffixes (`fe80::1%eth 0`, `fe80::1%foo%bar`).
+- **Narrowed `netmask-v6-unvalidated-parseint-hextet` (`2001:00db8::1` already rejected).** Replaying directly on `21ed15e705` confirmed `lib/netmask6.ts:51` (`g.length > 4`) already throws on `>4`-char hextets (`2001:00db8::1`, `2001:00db8::/32`); the actual defect at `lib/netmask6.ts:54` is `parseInt(g, 16)` accepting `<=4`-char non-hex/signed/whitespace tokens (`1g`, `0x1`, `-0`, `+1`, ` 1`, `1\n`), while `netmask4.ts:118-126` also mis-handled numeric `0` masks (`new Netmask('10.0.0.0', 0)` → `/32`) alongside multi-slash/empty masks.
+- **Preserved `ortexx/ip-cidr` `#16` `::FFFF:5.5.5.8/29` and IPv4-CIDR `.contains('::ffff:5.5.5.15')` test contract.** Upstream `test/test.js:37-41, 100-103` (commits `8f76c937` & `b5538c98`) explicitly assert both `new IPCIDR('::FFFF:5.5.5.8/29')` → `5.5.5.8/29` and `new IPCIDR('5.5.5.8/29').contains('::ffff:5.5.5.15') === true`. `patches/ip-cidr-ipv6-dotted-quad.patch` eliminates the destructive `val.match(/:.\./)` strip and unconditional `ip = ip.address4` replacement while preserving explicit `::ffff:a.b.c.d/0..32` CIDRs and un-zoned `::ffff:` unwrapping inside IPv4 CIDRs.
+- **Confirmed `keverw/range_check` (3/3) and `TritonDataCenter/node-ip6addr` (3/3 parsing) defects with `_arrayToHex` formatting excluded.** All three `range_check` `inRange()` bugs and all three `ip6addr` parsing bugs (`0177.0.0.1` decimal leading zeros, `>4`-digit hextets, zero-length `::` including `0:0:0:0:0:ffff::1.2.3.4`) reproduced cleanly on `HEAD`; `ip6addr.js:64-90` single-zero elision remains excluded from the parsing patch as undocumented RFC 5952 formatting behavior (`README.md:138-139`).
+
+**Nothing submitted upstream. Nothing posted. No PR opened on external repositories.**

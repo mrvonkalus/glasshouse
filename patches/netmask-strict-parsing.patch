@@ -1,0 +1,192 @@
+diff --git a/lib/netmask4.ts b/lib/netmask4.ts
+index f34091b..3d5245d 100644
+--- a/lib/netmask4.ts
++++ b/lib/netmask4.ts
+@@ -116,13 +116,20 @@ class Netmask4Impl {
+             throw new Error("Missing `net' parameter");
+         }
+         let maskStr: string | number | undefined = mask;
+-        if (!maskStr) {
+-            const parts = net.split('/', 2);
+-            net = parts[0];
+-            maskStr = parts[1];
+-        }
+-        if (!maskStr) {
+-            maskStr = 32;
++        if (maskStr === undefined || maskStr === null) {
++            const slashIdx = net.indexOf('/');
++            if (slashIdx !== -1) {
++                if (net.indexOf('/', slashIdx + 1) !== -1) {
++                    throw new Error('Invalid mask: ' + net.substring(slashIdx + 1));
++                }
++                maskStr = net.substring(slashIdx + 1);
++                net = net.substring(0, slashIdx);
++                if (maskStr === '') {
++                    throw new Error('Invalid mask: empty');
++                }
++            } else {
++                maskStr = 32;
++            }
+         }
+         if (typeof maskStr === 'string' && maskStr.indexOf('.') > -1) {
+             try {
+diff --git a/lib/netmask6.ts b/lib/netmask6.ts
+index 896b652..fef57cb 100644
+--- a/lib/netmask6.ts
++++ b/lib/netmask6.ts
+@@ -1,11 +1,36 @@
+-import { ip2long } from './netmask4';
+-
+ const MAX_IPV6 = (1n << 128n) - 1n;
++const VALID_ZONE_RE = /^[A-Za-z0-9._~-]+$/;
++const STRICT_IPV4_OCTET_RE = /^(?:0|[1-9][0-9]{0,2})$/;
++const HEX_GROUP_RE = /^[0-9a-fA-F]{1,4}$/;
++
++function parseEmbeddedIPv4(ip: string): number {
++    const parts = ip.split('.');
++    if (parts.length !== 4) {
++        throw new Error('Invalid IPv6 embedded IPv4: ' + ip);
++    }
++    let result = 0;
++    for (let i = 0; i < 4; i++) {
++        const part = parts[i];
++        if (!STRICT_IPV4_OCTET_RE.test(part)) {
++            throw new Error('Invalid IPv6 embedded IPv4 octet: ' + part);
++        }
++        const octet = Number(part);
++        if (octet > 255) {
++            throw new Error('Invalid IPv6 embedded IPv4 octet: ' + part);
++        }
++        result = ((result << 8) | octet) >>> 0;
++    }
++    return result;
++}
+ 
+ function ip6bigint(ip: string): bigint {
+-    // Strip zone ID (e.g. %eth0)
++    // Strip zone ID (e.g. %eth0) after validating non-empty RFC 6874 unreserved syntax
+     const zoneIdx = ip.indexOf('%');
+     if (zoneIdx !== -1) {
++        const zone = ip.substring(zoneIdx + 1);
++        if (!VALID_ZONE_RE.test(zone)) {
++            throw new Error('Invalid IPv6: invalid zone ID "' + zone + '"');
++        }
+         ip = ip.substring(0, zoneIdx);
+     }
+ 
+@@ -13,7 +38,7 @@ function ip6bigint(ip: string): bigint {
+     const lastColon = ip.lastIndexOf(':');
+     if (lastColon !== -1 && ip.indexOf('.', lastColon) !== -1) {
+         const ipv4Part = ip.substring(lastColon + 1);
+-        const ipv4Long = ip2long(ipv4Part);
++        const ipv4Long = parseEmbeddedIPv4(ipv4Part);
+         // IPv4 part replaces last 2 groups (32 bits), expand prefix to 6 groups
+         const ipv6Prefix = ip.substring(0, lastColon + 1) + '0:0';
+         const prefixVal = parseIPv6Pure(ipv6Prefix);
+@@ -33,7 +58,7 @@ function parseIPv6Pure(ip: string): bigint {
+         const leftGroups = left === '' ? [] : left.split(':');
+         const rightGroups = right === '' ? [] : right.split(':');
+         const missing = 8 - leftGroups.length - rightGroups.length;
+-        if (missing < 0) {
++        if (missing <= 0) {
+             throw new Error('Invalid IPv6: too many groups');
+         }
+         groups = [...leftGroups, ...Array(missing).fill('0'), ...rightGroups];
+@@ -48,13 +73,10 @@ function parseIPv6Pure(ip: string): bigint {
+     let result = 0n;
+     for (let i = 0; i < 8; i++) {
+         const g = groups[i];
+-        if (g.length === 0 || g.length > 4) {
++        if (!HEX_GROUP_RE.test(g)) {
+             throw new Error('Invalid IPv6: bad group "' + g + '"');
+         }
+         const val = parseInt(g, 16);
+-        if (isNaN(val) || val < 0 || val > 0xffff) {
+-            throw new Error('Invalid IPv6: bad group "' + g + '"');
+-        }
+         result = (result << 16n) | BigInt(val);
+     }
+     return result;
+diff --git a/tests/badnets.ts b/tests/badnets.ts
+index c60de79..35b4cda 100644
+--- a/tests/badnets.ts
++++ b/tests/badnets.ts
+@@ -194,3 +194,20 @@ describe('In-range IPv4 edge values', () => {
+         assert.strictEqual(new Netmask('255.255.255.255/32').contains('4294967295'), true);
+     });
+ });
++
++describe('Malformed IPv4 mask delimiters and empty masks', () => {
++    shouldFailWithError('10.0.0.0/8/16', 'Invalid mask');
++    shouldFailWithError('10.0.0.0/8/16/24', 'Invalid mask');
++    shouldFailWithError('10.0.0.0/', 'Invalid mask');
++    shouldFailWithError('10.0.0.0/8/', 'Invalid mask');
++
++    it('rejects empty string mask argument', () => {
++        assert.throws(() => new Netmask('10.0.0.0', ''), /Invalid mask/);
++    });
++
++    it('preserves numeric 0 mask argument as /0 rather than defaulting to /32', () => {
++        const block = new Netmask('10.0.0.0', 0);
++        assert.strictEqual(block.bitmask, 0);
++        assert.strictEqual(block.toString(), '0.0.0.0/0');
++    });
++});
+diff --git a/tests/netmask6.ts b/tests/netmask6.ts
+index 13a4968..d1a2905 100644
+--- a/tests/netmask6.ts
++++ b/tests/netmask6.ts
+@@ -151,4 +151,53 @@ describe('Netmask IPv6 edge cases', () => {
+         const block = new Netmask('2001:db8::1/32');
+         assert.strictEqual(block.base, '2001:db8::');
+     });
++    it('strips valid RFC 6874 zone IDs as documented', () => {
++        const block = new Netmask('fe80::1%eth0');
++        assert.strictEqual(block.toString(), 'fe80::1/128');
++        assert.strictEqual(new Netmask('fe80::/10').contains('fe80::1%eth-0.1_~'), true);
++    });
++    it('rejects empty or malformed IPv6 zone IDs', () => {
++        for (const bad of ['fe80::1%', 'fe80::1%eth 0', 'fe80::1%foo%bar']) {
++            assert.throws(() => new Netmask(bad), Error, `expected throw for ${bad}`);
++            assert.throws(() => new Netmask('fe80::/10').contains(bad), Error, `expected contains() throw for ${bad}`);
++        }
++    });
++    it('rejects non-hex, signed, prefixed, or whitespace-padded IPv6 hextets', () => {
++        for (const bad of [
++            '2001:db8::1g',
++            '2001:db8::0x1',
++            '2001:db8::-0',
++            '2001:db8::+1',
++            '::1 ',
++            '::1\n',
++            '2001:db8:: 1',
++            '2001:db8:0:0:0:0:0:1g/32',
++        ]) {
++            assert.throws(() => new Netmask(bad), Error, `expected throw for ${bad}`);
++        }
++    });
++    it('rejects zero-length "::" double-colon compression', () => {
++        for (const bad of [
++            '1:2:3:4:5:6:7::8',
++            '1:2:3:4:5:6:7::8/64',
++            '1:2:3:4:5:6::1.2.3.4',
++            '0:0:0:0:0:0:0:0::',
++            '::0:0:0:0:0:0:0:0',
++        ]) {
++            assert.throws(() => new Netmask(bad), Error, `expected throw for ${bad}`);
++        }
++    });
++    it('rejects non-decimal or shorthand embedded IPv4 inside IPv6', () => {
++        for (const bad of [
++            '::ffff:0177.0.0.1',
++            '::ffff:08.0.0.1',
++            '::ffff:0x7f.0.0.1',
++            '::ffff:127.1',
++            '::ffff:127.0.1',
++        ]) {
++            assert.throws(() => new Netmask(bad), Error, `expected throw for ${bad}`);
++            assert.throws(() => new Netmask('::ffff:0:0/96').contains(bad), Error, `expected contains() throw for ${bad}`);
++        }
++        assert.strictEqual(new Netmask('::ffff:0:0/96').contains('::ffff:127.0.0.1'), true);
++    });
+ });
