@@ -24,6 +24,8 @@
     "test": "npm run build --silent && node --test .build/test/*.test.js",
     "test:middleware": "npm test --silent",
     "typecheck": "tsc -p tsconfig.json --noEmit",
+    "url:diff": "npm run build --silent && node .build/harnesses/url-parser-differential.js",
+    "url:diff:json": "npm run build --silent && node .build/harnesses/url-parser-differential.js --json",
     "verify": "node verify.js && npm test --silent"
   },
   "keywords": [
@@ -51,6 +53,7 @@
     "semver": "^7.8.5",
     "tar": "^8.1.5",
     "tar-stream": "^3.3.0",
+    "whatwg-url": "14.2.0",
     "yauzl": "^3.4.0"
   },
   "devDependencies": {

@@ -32,7 +32,15 @@ npm run --silent glob:automata:json
 npm run --silent gitignore:diff
 npm run --silent cidr:diff
 npm run --silent cidr:diff:json
+npm run --silent url:diff
+npm run --silent url:diff:json
 ```
+
+The [URL parser AST differential](./docs/URL-PARSER-CONTRACT.md) compares Node's
+WHATWG and legacy parsers, `whatwg-url`, Python `urllib.parse`, and Go `net/url`
+when available. Its strict canonical HTTP(S) core retains agreement as a null
+result; out-of-core field differences are categorized by specification boundary
+without treating a disagreement as a defect.
 
 Every generator uses a seeded xorshift32. Results reproduce exactly instead of
 depending on a lucky fuzzing run.
