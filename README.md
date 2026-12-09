@@ -37,6 +37,29 @@ npm run --silent cidr:diff:json
 Every generator uses a seeded xorshift32. Results reproduce exactly instead of
 depending on a lucky fuzzing run.
 
+## Read-only Workbench (Stage A)
+
+The Workbench uses one versioned `ExperimentReport` for CLI JSON, Markdown, and
+two offline views. It adapts both the glob middleware drift harness and the
+structurally different CIDR/IP oracle differential harness. Existing harness
+commands still work as before. Generate a report, then render its saved JSON as
+a single HTML file with no CDN or server:
+
+```bash
+npm run workbench:report -- --adapter glob-middleware-drift --format json --output glob-report.json
+npm run workbench:report -- --adapter cidr-ip-differential --format json --output cidr-report.json
+npm run workbench:report -- --report glob-report.json --format markdown --output glob-report.md
+npm run workbench:report -- --report glob-report.json --format html --output glob-workbench.html
+```
+
+Open `glob-workbench.html` locally to switch between the Guided five-question
+walkthrough and the Advanced witness, compiler, oracle, and null-result explorer.
+The viewer only reads saved evidence; it cannot start experiments. Counts and
+classifications are tied to the report's declared evaluation basis, and
+unavailable cross-runtime oracles remain explicit in the evidence. The
+[local application architecture](./docs/LOCAL-APP-ARCHITECTURE.md) describes the
+contract and later local-runner stage.
+
 ## Evidence status
 
 Tracker searches happened after every independent find. Across the original

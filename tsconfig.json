@@ -19,6 +19,7 @@
     "harnesses/**/*.ts",
     "lib/rand.js",
     "lib/**/*.ts",
-    "test/**/*.ts"
+    "test/**/*.ts",
+    "workbench/**/*.ts"
   ]
 }

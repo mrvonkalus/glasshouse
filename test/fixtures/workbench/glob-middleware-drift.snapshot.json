@@ -1,0 +1,105 @@
+{
+  "adapter": "glob-middleware-drift",
+  "casesChecked": 40000,
+  "evaluations": 360,
+  "witnessSamples": 20,
+  "classifications": [
+    {
+      "id": "type-i",
+      "label": "Type I",
+      "count": 190
+    },
+    {
+      "id": "type-ii",
+      "label": "Type II",
+      "count": 104
+    },
+    {
+      "id": "documented-dialect",
+      "label": "Documented dialect",
+      "count": 66
+    }
+  ],
+  "witnessClassifications": [
+    {
+      "id": "glob-minimal-1",
+      "classificationId": "type-i"
+    },
+    {
+      "id": "glob-minimal-2",
+      "classificationId": "type-ii"
+    },
+    {
+      "id": "glob-structure-1",
+      "classificationId": "type-ii"
+    },
+    {
+      "id": "glob-structure-2",
+      "classificationId": "type-i"
+    },
+    {
+      "id": "glob-structure-3",
+      "classificationId": "type-ii"
+    },
+    {
+      "id": "glob-structure-4",
+      "classificationId": "type-i"
+    },
+    {
+      "id": "glob-structure-5",
+      "classificationId": "type-ii"
+    },
+    {
+      "id": "glob-structure-6",
+      "classificationId": "type-i"
+    },
+    {
+      "id": "glob-structure-7",
+      "classificationId": "type-ii"
+    },
+    {
+      "id": "glob-structure-8",
+      "classificationId": "type-i"
+    },
+    {
+      "id": "glob-structure-9",
+      "classificationId": "type-ii"
+    },
+    {
+      "id": "glob-structure-10",
+      "classificationId": "type-i"
+    },
+    {
+      "id": "glob-structure-11",
+      "classificationId": "type-ii"
+    },
+    {
+      "id": "glob-structure-12",
+      "classificationId": "type-i"
+    },
+    {
+      "id": "glob-structure-13",
+      "classificationId": "type-ii"
+    },
+    {
+      "id": "glob-structure-14",
+      "classificationId": "type-i"
+    },
+    {
+      "id": "glob-structure-15",
+      "classificationId": "type-ii"
+    },
+    {
+      "id": "glob-structure-16",
+      "classificationId": "type-i"
+    },
+    {
+      "id": "glob-structure-17",
+      "classificationId": "type-ii"
+    },
+    {
+      "id": "glob-dialect-example",
+      "classificationId": "documented-dialect"
+    }
+  ]
+}
