@@ -24,7 +24,9 @@
     "test": "npm run build --silent && node --test .build/test/*.test.js",
     "test:middleware": "npm test --silent",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "verify": "node verify.js && npm test --silent"
+    "verify": "node verify.js && npm test --silent",
+    "yaml:diff": "npm run build --silent && node .build/harnesses/yaml-differential.js",
+    "yaml:diff:json": "npm run build --silent && node .build/harnesses/yaml-differential.js --json"
   },
   "keywords": [
     "differential-testing",
@@ -44,6 +46,7 @@
     "ignore": "^7.0.17",
     "ip-cidr": "^4.0.2",
     "ipaddr.js": "^2.5.0",
+    "js-yaml": "4.1.1",
     "minimatch": "^10.2.6",
     "netmask": "^2.1.2",
     "picomatch": "^4.0.5",
@@ -51,6 +54,7 @@
     "semver": "^7.8.5",
     "tar": "^8.1.5",
     "tar-stream": "^3.3.0",
+    "yaml": "2.9.1",
     "yauzl": "^3.4.0"
   },
   "devDependencies": {
