@@ -1,0 +1,64 @@
+diff --git a/src/index.ts b/src/index.ts
+index 2312ee0..039eb00 100644
+--- a/src/index.ts
++++ b/src/index.ts
+@@ -51,21 +51,26 @@ export function inRange(addr: string, range: string | string[]) {
+   if (typeof range === 'string') {
+     if (range.indexOf('/') !== -1) {
+       try {
+-        const range_data = range.split('/');
+-
++        // Keep inRange's accepted inputs aligned with isIP/isRange. A raw
++        // prefix string passed to match() can coerce /, /abc, or /-1 to zero.
++        if (!isIP(addr)) return false;
++        const [parse_range, prefix] = ipaddr.parseCIDR(range);
+         const parse_addr = ipaddr.parse(addr);
+-        const parse_range = ipaddr.parse(range_data[0]);
+ 
+         //@ts-ignore:  It works.
+-        return parse_addr.match(parse_range, range_data[1]);
++        return parse_addr.match(parse_range, prefix);
+       } catch (err) {
+         return false;
+       }
+     } else {
+-      addr = isV6(addr) ? ip6.normalize(addr) : addr; //v6 normalize addr
+-      range = isV6(range) ? ip6.normalize(range) : range; //v6 normalize range
+-
+-      return isIP(range as string) && addr === range;
++      try {
++        if (!isIP(addr) || !isIP(range)) return false;
++        addr = isV6(addr) ? ip6.normalize(addr) : addr; //v6 normalize addr
++        range = isV6(range) ? ip6.normalize(range) : range; //v6 normalize range
++        return addr === range;
++      } catch (err) {
++        return false;
++      }
+     }
+   } else if (range && typeof range === 'object') {
+     //list
+diff --git a/test/index.test.ts b/test/index.test.ts
+index 4890b1e..6549b25 100644
+--- a/test/index.test.ts
++++ b/test/index.test.ts
+@@ -70,6 +70,20 @@ test('inRange', function () {
+   expect(inRange('lol', 1)).toBeFalsy();
+ });
+ 
++test('inRange rejects malformed ranges and invalid addresses consistently', function () {
++  for (const range of [
++    '10.0.0.0/', '10.0.0.0/-1', '10.0.0.0/abc', '10.0.0.0/8abc',
++    '10.0.0.0/8/16', '10.0.0.0/8.5', '10.0.0.0/33', '2001:db8::/',
++  ]) {
++    expect(isRange(range)).toBeFalsy();
++    expect(inRange('10.0.0.1', range)).toBeFalsy();
++  }
++  expect(isIP('0177.0.0.1')).toBeFalsy();
++  expect(inRange('0177.0.0.1', '127.0.0.1/32')).toBeFalsy();
++  expect(inRange('::ffff:127.0.0.1', '::ffff:127.0.0.1')).toBeFalsy();
++  expect(inRange('fe80::1%eth0', 'fe80::1%eth0')).toBeFalsy();
++});
++
+ test('isPrivateIP', function () {
+   // IPv4 tests
+   expect(isPrivateIP('10.0.0.1')).toBeTruthy(); // Class A private network

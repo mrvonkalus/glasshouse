@@ -647,6 +647,28 @@ test('cidr-ip-differential: full harness determinism, 0 canonical drift, 0 uncla
   const report2 = await buildCidrDifferentialReport()
   assert.deepEqual(report1, report2)
 
+  // Pinned seed/corpus snapshot behind the published four-bucket totals.
+  assert.equal(report1.seed, 4040)
+  assert.equal(report1.fuzzCount, 2000)
+  assert.equal(report1.totals.totalCases, 2221)
+  assert.equal(report1.totals.totalAdapterEvaluations, 11105)
+  assert.deepEqual(report1.taxonomyCounts, {
+    documentedDialect: 1710,
+    knownUpstream: 845,
+    candidateNovelCorrectnessDrift: 550,
+    unclassified: 0,
+    totalClassifiedDisagreements: 3105,
+  })
+  for (const [ruleId, bucket, count] of [
+    ['netmask-documented-zoned-network', 'documented-dialect', 94],
+    ['netmask-v6-unconditional-zone-strip', 'candidate-novel-correctness-drift', 45],
+  ] as const) {
+    const rule = report1.ruleSummaries.find((item) => item.ruleId === ruleId)
+    assert.ok(rule, `missing ${ruleId}`)
+    assert.equal(rule.bucket, bucket)
+    assert.equal(rule.totalCount, count)
+  }
+
   // Canonical core null-result baseline: 100% unanimous 5-library agreement
   assert.equal(report1.canonicalCoreBaseline.curatedDisagreements, 0)
   assert.equal(
@@ -963,12 +985,12 @@ test('cidr-ip-differential: direct classifyDisagreement() provenance, precedence
   // Includes C134 (::ffff:127.0.0.1%eth0 vs ::ffff:7f00:0/104) alongside the 20 non-zoned curated coercion cases
   assert.equal(curatedCoercion.curatedCount, 21)
 
-  // Finding 5b: netmask bare-zoned CIDR & invalid-zone IP precedence over bare-IP dialect
+  // Finding 5b: netmask README documents valid zone stripping, so keep it
+  // separate from the residual malformed-zone candidate.
   for (const [ip, cidr] of [
     ['fe80::81%', 'fe80::1%eth0'],
     ['fe80::26%foo%bar', 'fe80::1%eth0'],
-    ['fe80::1', 'fe80::1%eth0'],
-    ['fe80::1%eth0', 'fe80::1%eth0'],
+    ['fe80::1', 'fe80::%/64'],
   ] as const) {
     expectRule(
       'netmask',
@@ -977,6 +999,13 @@ test('cidr-ip-differential: direct classifyDisagreement() provenance, precedence
       'candidate-novel-correctness-drift',
       'netmask-v6-unconditional-zone-strip'
     )
+  }
+  for (const [ip, cidr] of [
+    ['fe80::1', 'fe80::1%eth0'],
+    ['fe80::1%eth0', 'fe80::1%eth0'],
+    ['fe80::1', 'fe80::%eth0/64'],
+  ] as const) {
+    expectRule('netmask', ip, cidr, 'documented-dialect', 'netmask-documented-zoned-network')
   }
 
   // Finding 6: CIDR-position symmetry for malformed IPv6

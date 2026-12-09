@@ -175,7 +175,7 @@ pairs (`seed = 4040`, all inputs `<= 128` chars; `11,105` library evaluations,
 | # | Target | Finding | Real? | Novel? |
 |---|---|---|---|---|
 | 17 | All 5 npm libraries + 3 oracles (`BigInt`, Python `3.12.16`, Go `1.24.3`) | Canonical RFC 4632/4291 IPv4/IPv6 baseline: `946/946` unanimous 5-library agreement (`26/26` curated + `920/920` fuzzed); `1,515/1,515` 3-way oracle parity (`0` unexpected mismatches) | — | — (verified null baseline; see `NULL-RESULTS.md`) |
-| 18 | `netmask@2.1.2` (`rs/node-netmask` `master` `lib/netmask6.ts` & `lib/netmask4.ts`) | Five untracked parser drifts (`259` evals): unconditional `%` stripping (`fe80::1%`, `fe80::1%eth0/64`, bare `fe80::1%eth0`), unvalidated `parseInt(g, 16)` IPv6 hextets (`2001:db8::1g`, `0x1`, `-0`, `+1`, trailing space/`\n`), `inet_aton` embedded IPv4 (`::ffff:127.1`), zero-length `::` (`1:2:3:4:5:6:7::8`), and IPv4 `split('/', 2)` (`10.0.0.0/8/16` → `/8`, `10.0.0.0/` → `/32`) | **Yes** | **Candidate (unfiled)** — reproduces on both npm `2.1.2` and `master`; zero matching issues/PRs as of `2026-12-06` |
+| 18 | `netmask@2.1.2` (`rs/node-netmask` `master` `lib/netmask6.ts` & `lib/netmask4.ts`) | Five residual parser drifts (`165` evals): malformed empty/invalid `%` zone stripping (`45`; valid zone stripping is documented), unvalidated `parseInt(g, 16)` IPv6 hextets (`2001:db8::1g`, `0x1`, `-0`, `+1`, trailing space/`\n`), `inet_aton` embedded IPv4 (`::ffff:127.1`), zero-length `::` (`1:2:3:4:5:6:7::8`), and IPv4 `split('/', 2)` (`10.0.0.0/8/16` → `/8`, `10.0.0.0/` → `/32`) | **Yes** | **Candidate (unfiled)** — reproduces on npm `2.1.2` and `master`; valid zone stripping reclassified to documented dialect on `2026-12-08` |
 | 19 | `range_check@4.1.0` (`keverw/range_check` `master` `src/index.ts:52-69`) | Three untracked drifts (`191` evals): `inRange()` raw `range.split('/')` bypasses `parseCIDR()` (returning `true` while `isRange()` returns `false` on `/`, `/-1`, `/abc`, `/8abc`, `/8/16`, `/8.5`, `/33`, `/+8`, `/ 8`, `2001:db8::/`), bare-IP vs `/32` `inet_aton` asymmetry (`0177.0.0.1`), and uncaught `ip6.normalize()` throw on bare `::ffff:127.0.0.1` / `fe80::1%eth0` | **Yes** | **Candidate (unfiled)** — reproduces on `4.1.0` and `master` (bare-IP throw adjacent to open `elgs/ip6#3`; partial upstream overlap with unreleased `ipaddr.js` `PR #212`) |
 | 20 | `ip-cidr@4.0.2` (`ortexx/ip-cidr` `master` `index.js:178,182-184`) | Unconditional dotted-quad IPv6-to-IPv4 coercion and CIDR corruption (`142` evals): non-mapped IPv6 (`2001:db8::1.2.3.4`, `64:ff9b::127.0.0.1`, `::127.0.0.1`, zoned `::ffff:127.0.0.1%eth0`, invalid `1:2:3:4:5:6::1.2.3.4`) coerced to IPv4; `::ffff:127.0.0.1` misses `::ffff:0:0/96`; `::ffff:10.0.0.0/104` collapses to IPv4 `10.0.0.0/32` (`size = 1`); `::ffff:1.0.0.0/104` throws | **Yes** | **Candidate (unfiled)** — reproduces on `4.0.2` and `master`; zero matching issues/PRs as of `2026-12-06` (distinct from intended `#16` `::ffff:` matching against IPv4 CIDRs) |
 | 21 | `cidr-matcher@2.1.1` / `ip6addr@0.2.5` (`TritonDataCenter/node-ip6addr` `ip6addr.js`) | Leading-zero IPv4 octets parsed as **decimal** via `jsprim.parseInteger(base: 10)` (`0177.0.0.1` → `177.0.0.1`, `08.0.0.1` → `8.0.0.1`), `>4`-hex-digit IPv6 groups (`2001:00db8::1`), and zero-length `::` (`1:2:3:4:5:6:7::8`) (`52` evals) | **Yes** | **Candidate (unfiled)** — reproduces on `0.2.5` and `master`; distinct from `node-cidr-matcher#16` |
@@ -185,6 +185,15 @@ pairs (`seed = 4040`, all inputs `<= 128` chars; `11,105` library evaluations,
 | 25 | `cidr-matcher@2.1.1` (`ip6addr@0.2.5`) | No IPv6 zone ID support; `.contains()` swallows invalid IP errors as `false` (`17` evals) | **Yes** | **No** — `TritonDataCenter/node-ip6addr#3` (open) + `pracucci/node-cidr-matcher#16` (open) |
 
 ## Own errors / scouting corrections caught and discarded (Session 4)
+
+- **Reclassified documented `netmask` zone stripping (`94` evaluations) on
+  2026-12-08.** The upstream README explicitly lists `fe80::1%eth0` and says
+  *"Zone IDs are stripped."* The original `139`-evaluation candidate rule
+  overcounted valid zoned network inputs. The seeded classifier now records
+  those `94` as `documented-dialect`; only `45` empty or invalid zone cases
+  remain candidate. Totals changed from `1,616` to `1,710` documented and
+  `644` to `550` candidate, with `0` unclassified and the `946/946` canonical
+  null baseline unchanged.
 
 - **Stale npm `netmask@2.1.2` `dist/` publish artifact.** Initial reading of
   `rs/node-netmask` `master` assumed `PR #61`, `#62`/`PR #63`, and `#50`/`PR #66`

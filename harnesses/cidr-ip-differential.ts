@@ -924,6 +924,17 @@ function isBareIpString(cidr: string): boolean {
   return cidr.length > 0 && !cidr.includes('/') && parseIpStrict(cidr).ok
 }
 
+function isDocumentedNetmaskZonedNetwork(cidr: string): boolean {
+  if (!cidr.includes(':') || !cidr.includes('%')) return false
+  const slashIdx = cidr.indexOf('/')
+  if (slashIdx !== -1 && cidr.indexOf('/', slashIdx + 1) !== -1) return false
+  const address = slashIdx === -1 ? cidr : cidr.slice(0, slashIdx)
+  if (!parseIpStrict(address).ok) return false
+  if (slashIdx === -1) return true
+  const prefix = cidr.slice(slashIdx + 1)
+  return /^(?:0|[1-9][0-9]{0,2})$/.test(prefix) && Number(prefix) <= 128
+}
+
 function isDottedMaskCidr(cidr: string): boolean {
   const parts = cidr.split('/')
   return parts.length === 2 && parseIpStrict(parts[0]).ok && parseIpStrict(parts[1]).ok
@@ -1297,12 +1308,22 @@ export function classifyDisagreement(
         }
       }
 
-      // Candidate novel: unconditional "%" strip in IPv6 CIDRs (both slashed fe80::1%eth0/64
-      // and bare fe80::1%eth0) and empty/invalid-zone IPv6 IPs — checked BEFORE bare-IP
-      // dialect so zone stripping is never masked by netmask-bare-ip-or-dotted-mask-cidr.
+      // netmask README explicitly documents stripping zone IDs from network
+      // strings, including bare fe80::1%eth0. Do not report valid zone IDs as
+      // candidate-novel merely because the strict oracle rejects zoned CIDRs.
+      if (ev.ip.ok && isDocumentedNetmaskZonedNetwork(cidrInput)) {
+        return {
+          bucket: 'documented-dialect',
+          ruleId: 'netmask-documented-zoned-network',
+          summary: 'Strips a valid IPv6 zone ID from the network address, as documented in the netmask README',
+          reference: 'rs/node-netmask README.md IPv6 examples (fe80::1%eth0: Zone IDs are stripped)',
+        }
+      }
+
+      // Candidate novel: an empty or malformed zone is silently stripped,
+      // including from a queried IP. Valid zones are handled above.
       if (
-        ev.cidr.code === 'zone-not-allowed-in-cidr' ||
-        (cidrInput.includes(':') && cidrInput.includes('%')) ||
+        hasInvalidOrTrailingIpv6ZoneInCidr(cidrInput) ||
         (!ev.ip.ok &&
           (ev.ip.code === 'empty-zone-id' || ev.ip.code === 'invalid-zone-id') &&
           res.status !== 'invalid-ip' &&
@@ -1312,8 +1333,8 @@ export function classifyDisagreement(
           bucket: 'candidate-novel-correctness-drift',
           ruleId: 'netmask-v6-unconditional-zone-strip',
           summary:
-            'netmask6.ts unconditionally strips everything from "%" onward, accepting zone IDs in CIDRs (including bare zoned IPv6), empty "%", and invalid zone chars',
-          reference: 'rs/node-netmask lib/netmask6.ts:7-10 (reproduces on npm 2.1.2 & master; no open issue/PR)',
+            'netmask6.ts strips malformed empty/invalid zone IDs instead of rejecting the input; valid zone stripping is documented',
+          reference: 'rs/node-netmask lib/netmask6.ts:7-10 and README.md IPv6 examples (malformed-zone behavior reproduces on npm 2.1.2 & master)',
         }
       }
 
@@ -1434,8 +1455,8 @@ export function classifyDisagreement(
           bucket: 'candidate-novel-correctness-drift',
           ruleId: 'netmask-v6-unconditional-zone-strip',
           summary:
-            'netmask6.ts unconditionally strips everything from "%" onward, accepting zone IDs in CIDRs (including bare zoned IPv6), empty "%", and invalid zone chars',
-          reference: 'rs/node-netmask lib/netmask6.ts:7-10 (reproduces on npm 2.1.2 & master; no open issue/PR)',
+            'netmask6.ts strips malformed empty/invalid zone IDs instead of rejecting the input; valid zone stripping is documented',
+          reference: 'rs/node-netmask lib/netmask6.ts:7-10 and README.md IPv6 examples (malformed-zone behavior reproduces on npm 2.1.2 & master)',
         }
       }
       if (ev.ip.code === 'invalid-ipv6-embedded-ipv4') {

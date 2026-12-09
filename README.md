@@ -58,8 +58,8 @@ differential sweep (`ipaddr.js@2.5.0`, `netmask@2.1.2`, `ip-cidr@4.0.2`,
 `cidr-matcher@2.1.1`, `range_check@4.1.0` against a pure 32/128-bit `BigInt`
 RFC oracle plus Python `ipaddress` and Go `net/netip`) confirmed a clean
 `946/946` canonical-core baseline, cataloged `845` upstream-tracked evaluations
-and `1,616` documented dialect evaluations, and isolated **four unfiled candidate
-novel correctness-drift clusters** (`644` evaluations, `0` unclassified across
+and `1,710` documented dialect evaluations, and isolated **four unfiled candidate
+novel correctness-drift clusters** (`550` evaluations, `0` unclassified across
 `2,221` curated + fuzzed pairs):
 
 | Observation | Status | Upstream |
@@ -72,8 +72,8 @@ novel correctness-drift clusters** (`644` evaluations, `0` unclassified across
 | Node `path.posix.matchesGlob` POSIX class next to `-`, `,`, `#`, or space throws `SyntaxError` | Fixed upstream; reproduces on Node `22.23.5` | [nodejs/node #67322](https://github.com/nodejs/node/issues/67322) (closed) |
 | Node vs Python 3 `fnmatch` / `pathlib` diverge on `[^a]` and dotfiles | Documented cross-runtime drift (`1,315/1,315` convergence on shared `[!a]` non-dot core) | Contract in [CROSS-RUNTIME-GLOB-CONTRACT.md](./docs/CROSS-RUNTIME-GLOB-CONTRACT.md) |
 | `minimatch` vs `picomatch` symbolic DFA equivalence (`D_posix_norm`) & shortest witnesses | Known upstream divergences + scoped equivalence proofs (`0/144` Type I under `matcher-faithful`, `74/144` regex-level equiv, `22/144` matcher-faithful equiv) | [picomatch PR #253](https://github.com/micromatch/picomatch/pull/253), [#71](https://github.com/micromatch/picomatch/issues/71)/[PR #219](https://github.com/micromatch/picomatch/pull/219), [#281](https://github.com/micromatch/picomatch/issues/281)/[PR #202](https://github.com/micromatch/picomatch/pull/202); [minimatch #124](https://github.com/isaacs/minimatch/issues/124), [#188](https://github.com/isaacs/minimatch/issues/188), [#268](https://github.com/isaacs/minimatch/issues/268) |
-| `netmask@2.1.2`, `range_check@4.1.0`, `ip-cidr@4.0.2`, `cidr-matcher@2.1.1` (`ip6addr@0.2.5`) CIDR/IP parsing & containment edge cases | Four candidate novel correctness-drift clusters (unfiled; `644` evaluations across `2,221` pairs; reproduces on published npm & upstream `main`/`master`) | Contract & provenance in [CIDR-IP-DIFFERENTIAL-CONTRACT.md](./docs/CIDR-IP-DIFFERENTIAL-CONTRACT.md) — not submitted upstream |
-| `ipaddr.js@2.5.0` (`#219`, `#213` `NOT_PLANNED`, `PR #217`, `#222`), `netmask@2.1.2` stale `dist/` (`PR #61`, `#62`/`PR #63`, `#50`/`PR #66`, `PR #65`), `ip-cidr@4.0.2` (`#51`, `#53` / `CVE-2026-101912` / `CVE-2026-69192`), `cidr-matcher` (`node-ip6addr#3`, `#16`) | Known upstream defects (`845` evaluations; separated from `1,616` documented dialect evaluations) | Linked per-rule in [CIDR-IP-DIFFERENTIAL-CONTRACT.md](./docs/CIDR-IP-DIFFERENTIAL-CONTRACT.md) |
+| `netmask@2.1.2`, `range_check@4.1.0`, `ip-cidr@4.0.2`, `cidr-matcher@2.1.1` (`ip6addr@0.2.5`) CIDR/IP parsing & containment edge cases | Four candidate novel correctness-drift clusters (unfiled; `550` evaluations across `2,221` pairs; reproduces on published npm & upstream `main`/`master`) | Contract & provenance in [CIDR-IP-DIFFERENTIAL-CONTRACT.md](./docs/CIDR-IP-DIFFERENTIAL-CONTRACT.md) — not submitted upstream |
+| `ipaddr.js@2.5.0` (`#219`, `#213` `NOT_PLANNED`, `PR #217`, `#222`), `netmask@2.1.2` stale `dist/` (`PR #61`, `#62`/`PR #63`, `#50`/`PR #66`, `PR #65`), `ip-cidr@4.0.2` (`#51`, `#53` / `CVE-2026-101912` / `CVE-2026-69192`), `cidr-matcher` (`node-ip6addr#3`, `#16`) | Known upstream defects (`845` evaluations; separated from `1,710` documented dialect evaluations) | Linked per-rule in [CIDR-IP-DIFFERENTIAL-CONTRACT.md](./docs/CIDR-IP-DIFFERENTIAL-CONTRACT.md) |
 | Canonical RFC 4632/4291 CIDR/IP core across all 5 npm parsers & 3 oracles (`BigInt`, Python `3.12`, Go `1.24`) | Clean (`946/946` unanimous 5-library agreement; `1,515/1,515` 3-way oracle parity) | No finding (see `NULL-RESULTS.md`) |
 | Semver range invariants | Clean | No new finding |
 | jsdiff round-trip invariants | Clean across 80,000 generated cases | No finding |
@@ -108,7 +108,7 @@ non-bracket glob disagreements below are retained for exactly that reason.
 | `harnesses/glob-automata-equivalence.ts` | symbolic DFA equivalence (Stage 4) | 1,324 formal checks (`144` corpus patterns × 4 profiles × 2 layers + 22 probes + `minimatch` self-audit), 1,486 empirically verified globally shortest witnesses, 0 internal DFA/matcher mismatches |
 | `harnesses/glob-cross-runtime.ts` | cross-runtime differential + fs soundness | 6,921 core pairs (`1,315/1,315` normalized convergence, `picomatch#207`, Python `[^a]` X-ray); 13 `fs.globSync` regular-file `/**` witnesses all shrunk to `f/**` on `f` (Node >= 22) |
 | `harnesses/gitignore-differential.ts` | oracle differential (`git check-ignore`) | **clean** — 0 disagreements across 33,282 aligned checks |
-| `harnesses/cidr-ip-differential.ts` | 3-tier oracle + 5-library differential (`BigInt` + Python `ipaddress` + Go `net/netip`) | `2,221` pairs (`11,105` evals, seed `4040`): **clean** `946/946` canonical core & `1,515/1,515` 3-way oracle parity; `1,616` documented dialect, `845` known upstream, `644` candidate novel across 4 clusters, `0` unclassified |
+| `harnesses/cidr-ip-differential.ts` | 3-tier oracle + 5-library differential (`BigInt` + Python `ipaddress` + Go `net/netip`) | `2,221` pairs (`11,105` evals, seed `4040`): **clean** `946/946` canonical core & `1,515/1,515` 3-way oracle parity; `1,710` documented dialect, `845` known upstream, `550` candidate novel across 4 clusters, `0` unclassified |
 | `harnesses/semver-invariants.js` | property | **clean** — 0 new findings |
 | `harnesses/jsdiff-roundtrip.js` | property | **clean** — 0 findings in 80,000 cases |
 
@@ -335,18 +335,19 @@ boundary cases (13 categories) and `2,000` seeded fuzzer pairs (`seed = 4040`,
   inputs, while `BigInt`, `Python 3.12.16`, and `go1.24.3` achieve `0`
   unexpected mismatches across `1,515` strict non-zoned valid pairs (isolating
   5 documented Python vs Go oracle boundaries).
-- **Documented dialect (`1,616` evals) & known upstream (`845` evals):**
+- **Documented dialect (`1,710` evals) & known upstream (`845` evals):**
   Separates masked host bits, leading-zero CIDR prefixes (`/08`), BSD `inet_aton`
-  IPv4, zoned IPv6 (including `ip-address` `ec80fcd` permissive zone parsing),
+  IPv4, zoned IPv6 (including `netmask`'s documented valid zone stripping and
+  `ip-address` `ec80fcd` permissive zone parsing),
   and `ip6addr` unified `::ffff:0:0/96` dialects from verified
   upstream-tracked defects — including `netmask@2.1.2`'s stale npm `dist/`
   build (byte-identical to `2.1.1`, missing `master` fixes `PR #61`, `#62`/`PR #63`,
   `#50`/`PR #66`), `ipaddr.js#219`, `#213` (`NOT_PLANNED`), `PR #217`, `#222`,
   and `ip-cidr#53` (`ip-address@9.0.5` `CVE-2026-101912` & `CVE-2026-69192`).
-- **Four unfiled candidate novel correctness-drift clusters (`644` evals):**
+- **Four unfiled candidate novel correctness-drift clusters (`550` evals):**
   Reproduce on both published npm and upstream `main`/`master` with no matching
-  upstream issues/PRs as of `2026-12-06`: `netmask@2.1.2` (`259` evals:
-  unconditional `%` stripping, unvalidated `parseInt(g, 16)` IPv6 hextets,
+  upstream issues/PRs as of `2026-12-08`: `netmask@2.1.2` (`165` evals:
+  malformed empty/invalid zone stripping, unvalidated `parseInt(g, 16)` IPv6 hextets,
   `inet_aton` embedded IPv4, zero-length `::`, IPv4 `split('/', 2)`),
   `range_check@4.1.0` (`191` evals: `inRange()` bypassing `parseCIDR` on `/`,
   `/-1`, `/abc`, `/8/16`, `/8.5`, `/33`, bare-IP vs `/32` `inet_aton`
@@ -354,6 +355,9 @@ boundary cases (13 categories) and `2,000` seeded fuzzer pairs (`seed = 4040`,
   unconditional dotted-quad IPv6-to-IPv4 coercion and dotted-quad IPv6 CIDR
   collapse), and `cidr-matcher@2.1.1` / `ip6addr@0.2.5` (`52` evals: decimal
   leading-zero IPv4 octets, `>4`-digit IPv6 hextets, zero-length `::`).
+  [Local upstream patch and issue drafts](./docs/UPSTREAM-CIDR-PATCH-PREP.md)
+  record the checked HEADs, regression cases, and compatibility limits; none
+  have been submitted.
 
 ---
 
