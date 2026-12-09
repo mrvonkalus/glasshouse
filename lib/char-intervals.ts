@@ -15,6 +15,7 @@ export type AlphabetProfile =
 export type AlphabetOptions = {
   readonly profile?: AlphabetProfile
   readonly includeLineTerminators?: boolean
+  readonly excludeSurrogates?: boolean
 }
 
 export type Minterm = {
@@ -36,8 +37,15 @@ export const MIN_CODE_UNIT = 0x0000
 export const MAX_CODE_UNIT = 0xffff
 
 export const EMPTY_CHARSET: CharSet = Object.freeze([])
+export const SURROGATE_CHARSET: CharSet = Object.freeze([
+  Object.freeze([0xd800, 0xdfff] as const),
+])
 export const FULL_BMP_CHARSET: CharSet = Object.freeze([
   Object.freeze([0x0000, 0xffff] as const),
+])
+export const BMP_SCALAR_CHARSET: CharSet = Object.freeze([
+  Object.freeze([0x0000, 0xd7ff] as const),
+  Object.freeze([0xe000, 0xffff] as const),
 ])
 export const PRINTABLE_ASCII_CHARSET: CharSet = Object.freeze([
   Object.freeze([0x20, 0x7e] as const),
@@ -64,6 +72,9 @@ export function resolveAlphabet (options: AlphabetOptions | AlphabetProfile = {}
   const includeLineTerminators = typeof options === 'string'
     ? false
     : Boolean(options.includeLineTerminators)
+  const excludeSurrogates = typeof options === 'string'
+    ? false
+    : Boolean(options.excludeSurrogates)
 
   let base: CharSet
   switch (profile) {
@@ -78,10 +89,13 @@ export function resolveAlphabet (options: AlphabetOptions | AlphabetProfile = {}
       break
   }
 
-  if (includeLineTerminators && profile !== 'full-bmp') {
-    return unionCharSets(base, LINE_TERMINATOR_CHARSET)
+  let resolved = (includeLineTerminators && profile !== 'full-bmp')
+    ? unionCharSets(base, LINE_TERMINATOR_CHARSET)
+    : base
+  if (excludeSurrogates) {
+    resolved = subtractCharSets(resolved, SURROGATE_CHARSET)
   }
-  return base
+  return resolved
 }
 
 /**

@@ -20,6 +20,9 @@ Glasshouse's Stage 4 symbolic automata equivalence engine:
 
 This addresses the explicit Stage 4 gate in `docs/DEMO-SPRINT.md` (*"Evaluate
 automata equivalence only after defining the supported glob language"*).
+For v2 extensions (opt-in Unicode/POSIX property classes, Python 3.12 `fnmatch`
+& Node `path.posix.matchesGlob` 4-runtime equivalence, and formal EDA/IDA
+ambiguity & ReDoS witness synthesis), see [`docs/GLOB-AUTOMATA-V2.md`](./GLOB-AUTOMATA-V2.md).
 
 ---
 
