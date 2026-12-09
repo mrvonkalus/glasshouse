@@ -232,6 +232,107 @@ pairs (`seed = 4040`, all inputs `<= 128` chars; `11,105` library evaluations,
 
 ---
 
+# Bug hunt session log — 2026-12-08 (Symbolic Automata v2: Unicode/POSIX, 4-Runtime Equivalence, & ReDoS Ambiguity)
+
+Method: extended Stage 4 symbolic automata (`docs/GLOB-AUTOMATA-V2.md`,
+`harnesses/glob-automata-v2.ts`) with opt-in BMP-scalar Unicode/POSIX property
+support (`allowUnicodeProperties: true`, surrogates `0xD800..0xDFFF` excluded),
+a Python 3.12 `fnmatch.translate` adapter (`lib/python-regex-adapter.ts` with
+suffix-invariant `(?>.*?)` lowering), a faithful Node `path.posix.matchesGlob`
+DFA model (`lib/glob-cross-runtime-automata.ts`, validated over `13,380` live
+checks with `0` mismatches), and pure-regular `Q × Q` EDA/IDA ambiguity
+analysis with `dfaComplement` `(u, v, w)` failing-suffix synthesis and bounded
+`node:vm` V8 scaling probes (`lib/regex-ambiguity.ts`).
+
+## Scoreboard (Session 5)
+
+| # | Target | Finding (Formal Witness / Classification) | Real? | Novel? |
+|---|---|---|---|---|
+| 26 | `minimatch@10.2.6` & Node `v22.23.5` `path.posix.matchesGlob` | `[[:print:]]` emits unnegated `[\p{C}]/u` (control chars) instead of `[^\p{C}]/u`, rejecting printable `'a'` (`Type II` witness `"a"` vs `picomatch { posix: true }`) | **Yes** | **No** — closed unmerged PR `isaacs/minimatch#309` (*"fix: [:print:] class matches printable characters, not control"*); reproduces on `minimatch@10.2.6` & Node `v22.23.5` |
+| 27 | `minimatch@10.2.6` / Node `path.posix.matchesGlob` vs `picomatch@4.0.5` (`{ posix: true }`) | `[[:punct:]]` diverges even on `printable-ascii`: `[\p{P}]/u` accepts `'\\'` and rejects Unicode Symbol `'$'` (`$+<=>^`|~`), whereas `picomatch` accepts `'$'` and omits `'\\'` (`Type I: "\\"`, `Type II: "$"`) | Semantic / spec drift | Expected by `[\p{P}]` vs POSIX ASCII punctuation table (plus `picomatch` `\\-` range escaping) |
+| 28 | Node `path.posix.matchesGlob` / `minimatch` vs `picomatch` (`full-bmp` scalar) | Unicode POSIX classes match BMP non-ASCII characters (`[[:alpha:]]` → `"ª"`, `[[:digit:]]` → `"٠"`, `[[:space:]]` → `"\n"` / `"\u00a0"`), whereas `picomatch` matches ASCII-only plus `input === glob` | Documented / expected drift | Expected by `/u` Unicode properties vs ASCII character classes |
+| 29 | 4-runtime equivalence (`minimatch`, `picomatch`, Node `matchesGlob`, Python `3.12.16` `fnmatch`) | Globally shortest `≺`-minimal live-verified witnesses: `[^a]` → `("b", "a")` (Node vs Python), `[!a]*` → `∅ / ".a"` (Node vs Python), `[[:alpha:]]` → `("a", "a]")` (Node vs Python), `a*` → `"a/a"` (Python vs Node slash-crossing), `a\b` → `("a/b", "ab")` (Node separator dialect vs `minimatch`) | **Yes** | **No** — cross-runtime dialect & `nodejs/node#67322` / `picomatch#187,#71,#207` tracked behaviors |
+| 30 | V8 RegExp & `minimatch` extglobs (`lib/regex-ambiguity.ts`) | `Q × Q` EDA cycle detection + `dfaComplement` `(u, v, w)` witnesses with V8 `k = 4..16` blowup confirmed: `/^(a+)+$/` (`"aa"`, `"aa"`, `"b"`), `/^(a\|aa)+$/` (`"aa"`, `"aaa"`, `"b"`), `/^(a*)*b$/` (`"a"`, `"a"`, `""`), `/^(?:a\|ab\|ba)*$/` (`"a"`, `"abaa"`, `"c"`), `+(a\|aa)`, `*(a*)` (`"a"`, `"aa"`, `"/"`), `*(a*a)`; polynomial IDA (`hasEda=false, hasIda=true`) on `/^a*a*b$/` and `a*b*c*d` | **Yes** | **No** — known catastrophic backtracking class (`isaacs/minimatch#118`/`#280`/`#296`/`#313` `GHSA-mh99-v99m-4gvg`, `micromatch/picomatch` `PR #257` `GHSA-fc5q-39xc-vjpf`) |
+
+## Epistemic Hygiene & Soundness Notes (Session 5)
+
+- **Preserved `Node` `optimizationLevel: 2` soundness boundary:** `path.posix.matchesGlob` performs `..` parent-traversal cancellation (`a/../b` → `b`), which is context-free on paths with `..`. Sound equivalence proofs (`status: "equivalent"`) involving `node-matches-glob` are strictly scoped to `normalized-posix-path` and `single-segment-posix`; `nonempty-segments` / `unrestricted-ascii` still emit live-verified counterexamples (e.g., `**` → `""`) while aborting unwitnessed pairs cleanly as `unsupported-option`.
+- **Preserved star-nesting & ECMAScript empty-loop semantics:** `lib/regex-ambiguity.ts` uses `preserveStarNesting: true` so `(a*)*` is not collapsed to `a*` before NFA construction, and uses simple-`ε`-path contraction so ECMAScript `RepeatMatcher` empty-iteration termination is preserved (`/^(a?)+b$/` stays formally unambiguous and `linear-or-fast` in V8).
+- **Graceful Python degradation:** Verified explicitly via nonexistent `python3` binary mock returning structured `runtime-unavailable` provenance without fabricating live Python checks.
+
+**Nothing submitted upstream. Nothing posted. No PR opened on external repositories.**
+
+---
+
+# Bug hunt session log — 2026-12-08 (Hunt C: Archive path containment & header precedence differential)
+
+Method: 3-tier differential architecture comparing `tar@8.1.5`,
+`tar-stream@3.3.0`, `yauzl@3.4.0`, `adm-zip@0.6.1`, and `fflate@0.8.4` against a
+pure POSIX strict specification & containment oracle
+(`lib/archive-containment-oracle.ts`), batched `Python 3.12.16` (`tarfile` PEP
+706 `filter='data'`/`filter='tar'` + `zipfile`), and offline-isolated `go1.24.3`
+(`archive/tar` + `archive/zip` + `os.Root`, `GOPROXY=off`, `GOWORK=off`,
+`GOTOOLCHAIN=local`) across `78` curated boundary cases (12 categories) and
+`160` deterministic multi-entry archives (`seed = 7070`, `238` total archives:
+`129` TAR, `109` ZIP; `585` library evaluations; `1,190` isolated sandbox runs,
+`0` outer-canary/escape violations, `0` unclassified). Full adjudication contract
+in `docs/ARCHIVE-PATH-CONTRACT.md`.
+
+## Scoreboard (Session 6)
+
+| # | Target | Finding | Real? | Novel? |
+|---|---|---|---|---|
+| 31 | All 5 npm libraries + 3 oracles (POSIX, Python `3.12.16`, Go `1.24.3`) | Canonical TAR & ZIP core baseline: `80/80` unanimous 5-library agreement (`10/10` curated + `70/70` fuzzed); `91/91` 3-way canonical oracle parity (`0` Python/Go mismatches); `0` sandbox escapes across `1,190` runs | — | — (verified null baseline; see `NULL-RESULTS.md`) |
+| 32 | `tar@8.1.5` (`isaacs/node-tar` `main` `src/header.ts:107,172,177` + `src/read-entry.ts:111`) | `Header.decode()` unconditionally prepends USTAR `prefix + '/'` onto `exForFields.path` even when a PAX `x` header already set `path`, before `EntryData` overwrites `this.path = ex.path` (`7` evals): causes `entry.header.path !== entry.path` (`../outside/safe.txt` vs `safe.txt`), false `TAR_BAD_ARCHIVE: entry with a body and a directory name` aborts (`pax.path=""` + `ustarPrefix="dir"` + body), and phantom `entry.path=""` (`header.path="dir/"`) entries when `size=0` | **Yes** | **Candidate (unfiled)** — reproduces on `tar@8.1.5` and `main`; zero matching issues/PRs as of `2026-12-08` |
+| 33 | `adm-zip@0.6.1` (`cthackers/adm-zip` `master` `util/utils.js:106-112,186-189`) | `assertPathSafe()` catches and swallows `lstatSync` `ERR_INVALID_ARG_VALUE` on embedded NUL bytes (`\0`), and `writeFileToAsync()` calls `fs.stat()` unguarded inside `fs.exists()`'s async callback; on multi-entry ZIPs (`pad.txt` + `file\0..`, shrunk `2 -> 2` minimal entries) completing via `FSReqCallback.oncomplete`, `extractAllToAsync()` crashes Node.js with an uncaught exception bypassing both callback and synchronous `try/catch` (`2` evals) | **Yes** | **Candidate (unfiled)** — reproduces on `adm-zip@0.6.1` and `master`; distinct from `GHSA-9p9m-r9h5-wh84` (`#592`), which covers only `BAD_CRC`/`UNKNOWN_METHOD` in `zipEntry.js` |
+| 34 | `yauzl@3.4.0` (`thejoshwolfe/yauzl` `master` `index.js:871-883`) | `validateFileName()` fails to reject embedded NUL bytes (`"a\0b"`, `"safe.txt\0../escape"`, `4` evals) and root-replacing `"."` (`5` evals) even under `{ strictFileNames: true }`, contradicting `README.md` (*"Catch unsafe file names"*) | **Yes** | **Candidate (unfiled)** — reproduces on `3.4.0` and `master`; zero matching issues/PRs (`#68` tracks only empty `""` per PKZIP §4.4.10) |
+| 35 | `tar-stream@3.3.0` (`mafintosh/tar-stream`) | Legacy `\0` trailing-slash dir emitted as `type: 'file'` (`headers.js:103,132`, `6` evals); `directory` with `size > 0` hangs entry stream forever (`extract.js:181`, `4` evals); PAX global `g` `path`/`linkpath` leaks selectively into entries carrying `x` (`extract.js:221-228`, `5` evals); malformed PAX records accepted (`headers.js:31-48`, `2` evals) | **Yes** | **No** — open upstream PRs `PR #199`/`PR #197`, `PR #209`/`PR #205`, `PR #188`, `PR #212` |
+| 36 | `adm-zip@0.6.1` (`cthackers/adm-zip`) | Canonical path collisions (`./x`+`x`, `a/../x`+`x`, `a/`+`a`, `a/b`+`a`) and silent `writeFileTo() === false` drops (`15` evals); `makeDir()` skipping any segment ending in `:` causing `ENOENT` on valid POSIX `foo:/bar.txt` (`5` evals) | **Yes** | **No** — open `cthackers/adm-zip#587` + open `PR #588`/`PR #591` (`CVE-2026-116137`); open `cthackers/adm-zip#409` |
+| 37 | `yauzl@3.4.0` (`thejoshwolfe/yauzl`) | Unix symlink `externalFileAttributes` (`0o120777 << 16`) accepted without filtering/flagging (`6` evals) | **Yes** | **No** — open `thejoshwolfe/yauzl#94` |
+
+## Own errors / scouting corrections caught and discarded (Session 6)
+
+- **Self-caught `sawNullBlock` reset bug in `evaluateTarStrict`.** Initial
+  version of `lib/archive-containment-oracle.ts` broke out of the TAR block
+  loop on the second consecutive zero block without resetting `sawNullBlock = false`,
+  causing every valid 2-zero-block TAR archive to be flagged `single-null-block-eof`.
+  Caught immediately during the first live probe and fixed before writing any
+  report assertions.
+- **Self-caught bash double-escaping (`\\x00` vs `\0`) and `T_DOT_ONLY` false-novel
+  check.** Initial `node -e` shell probe escaped `\x00` into literal ASCII
+  `\x00` rather than byte `0x00`; corrected to `\u0000`. Likewise, `tar@8.1.5`
+  silently skipping non-directory `'.'` (`T_DOT_ONLY`) initially looked anomalous
+  until source inspection of `src/unpack.ts:318` showed it is an intentional,
+  commented cwd-preservation guard (`tar-skips-non-dir-root-dot-entry`,
+  `documented-dialect`).
+- **Discarded `tar-stream` novelty hypotheses via PR tracker verification.**
+  Source inspection of `tar-stream@3.3.0` initially surfaced four genuine bugs
+  (dead `typeflag = 5` mutation, `directory` nonzero-size deadlock, selective `g`
+  global PAX inheritance, and unvalidated PAX records). Checking `gh pr list --state all`
+  revealed open `mafintosh/tar-stream` `PR #199`/`PR #197`, `PR #209`/`PR #205`,
+  `PR #188`, and `PR #212`; all four were immediately classified `known-upstream`.
+- **Discarded `adm-zip` colon `makeDir` novelty via issue verification.**
+  Observing `foo:/bar.txt` fail with `ENOENT` in `adm-zip@0.6.1` was checked
+  against `cthackers/adm-zip` trackers and found to be tracked in open `#409`.
+- **Corrected isolated `adm-zip` async probe false positives.** The first
+  version of the subprocess async probe in `lib/archive-adapters.ts` lacked a
+  `try/catch` around `zip.extractAllToAsync()`, causing synchronous throws on
+  1-entry duplicate ZIPs (`ADM-ZIP: Duplicate entry name`) and 1-entry NUL ZIPs
+  to appear as uncaught async crashes. Wrapping the initial call in `try/catch`
+  eliminated the 6 false `unclassified` cases and enabled `lib/archive-shrink.ts`
+  to prove that `adm-zip-async-nul-uncaught-stat-crash` is inherently 2-entry
+  (`2 -> 2`, `1-minimal = true`, `idempotent = true`).
+- **Corrected ZIP CRC-32 oracle check & implicit ancestor directory conflicts.**
+  Initial `evaluateZipStrict()` omitted CRC-32 validation (causing `badcrc.txt`
+  to appear canonical against Python and Go) and tracked only explicit directory
+  entries (`a/`), missing `a/b.txt` + `a` (`file-dir-conflict`). Both checks
+  were added directly to `lib/archive-containment-oracle.ts`, bringing
+  3-way canonical oracle parity mismatches to `0/91`.
+
+**Nothing submitted upstream. Nothing posted. No PR opened on external repositories.**
+
+---
+
 # Upstream patch verification & triage corrections — 2026-12-08
 
 Audited all four Session 4 candidate-novel CIDR/IP clusters against live upstream

@@ -3,6 +3,8 @@
   "version": "1.0.0",
   "description": "Deterministic property and differential test harnesses for finding and explaining semantic drift.",
   "scripts": {
+    "archive:diff": "npm run build --silent && node .build/harnesses/archive-path-differential.js",
+    "archive:diff:json": "npm run build --silent && node .build/harnesses/archive-path-differential.js --json",
     "build": "tsc -p tsconfig.json",
     "build:middleware": "npm run build --silent",
     "cidr:diff": "npm run build --silent && node .build/harnesses/cidr-ip-differential.js",
@@ -13,6 +15,8 @@
     "gitignore:diff:json": "npm run build --silent && node .build/harnesses/gitignore-differential.js --json",
     "glob:automata": "npm run build --silent && node .build/harnesses/glob-automata-equivalence.js",
     "glob:automata:json": "npm run build --silent && node .build/harnesses/glob-automata-equivalence.js --json",
+    "glob:automata:v2": "npm run build --silent && node .build/harnesses/glob-automata-v2.js",
+    "glob:automata:v2:json": "npm run build --silent && node .build/harnesses/glob-automata-v2.js --json",
     "glob:cross-runtime": "npm run build --silent && node .build/harnesses/glob-cross-runtime.js",
     "glob:cross-runtime:json": "npm run build --silent && node .build/harnesses/glob-cross-runtime.js --json",
     "glob:middleware": "npm run build --silent && node .build/harnesses/glob-middleware-drift.js",
@@ -32,9 +36,11 @@
   "license": "MIT",
   "type": "commonjs",
   "dependencies": {
+    "adm-zip": "^0.6.1",
     "cidr-matcher": "^2.1.1",
     "diff": "^9.0.0",
     "fast-json-patch": "^3.1.1",
+    "fflate": "^0.8.4",
     "ignore": "^7.0.17",
     "ip-cidr": "^4.0.2",
     "ipaddr.js": "^2.5.0",
@@ -42,7 +48,10 @@
     "netmask": "^2.1.2",
     "picomatch": "^4.0.5",
     "range_check": "^4.1.0",
-    "semver": "^7.8.5"
+    "semver": "^7.8.5",
+    "tar": "^8.1.5",
+    "tar-stream": "^3.3.0",
+    "yauzl": "^3.4.0"
   },
   "devDependencies": {
     "@types/node": "^24.10.0",

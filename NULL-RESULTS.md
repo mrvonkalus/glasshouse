@@ -206,4 +206,106 @@ core (embedded IPv4, `inet_aton` / leading-zero octets, zone IDs, malformed
 CIDR masks, non-hex IPv6 hextets, zero-length `::`, 32-bit overflow, and
 cross-family queries). Retained explicitly as a verified null baseline.
 
+---
 
+# Phase 5 — Symbolic Automata v2 null results (cross-runtime equivalences & unambiguous controls)
+
+**Date:** 2026-12-08
+**Targets:** `minimatch@10.2.6`, `picomatch@4.0.5`, Node.js `v22.23.5`
+`path.posix.matchesGlob`, Python `3.12.16` `fnmatch`, and native V8 `RegExp`
+**Harness:** `harnesses/glob-automata-v2.ts` (`docs/GLOB-AUTOMATA-V2.md`)
+
+## Verified zero-drift & zero-ambiguity controls
+
+1. **Node `path.posix.matchesGlob` faithful-DFA validation (`13,380` checks):**
+   `runNodeMatchesGlobFidelityFuzz` compiled `240` seeded and curated POSIX glob
+   patterns (`printable-ascii` and `full-bmp` scalar subsets including Unicode
+   letters/digits/spaces, backslashes, extglobs, globstars, braces, and POSIX
+   classes) and achieved **0 mismatches** and **0 unexpected compilation errors**
+   against live `path.posix.matchesGlob`.
+2. **Formally proven cross-runtime equivalences (`8` scoped proofs, `0` drift across `D`):**
+   - `node-matches-glob` vs `minimatch` on `D_posix_norm` (`printable-ascii`):
+     `[[:digit:]]`, `[[:alnum:]]`, `[[:xdigit:]]` (`4` congruence minterms each).
+   - `node-matches-glob` vs `minimatch` on `D_posix_norm` (`full-bmp` excluding surrogates):
+     `[[:alpha:]]`.
+   - Direct `/^\P{Nd}$/u` vs `/^[^0-9]$/` on `D_posix_norm` (`printable-ascii`).
+   - `node-matches-glob` vs Python `3.12.16` `fnmatch` on `single-segment-posix`:
+     `[!a]` (no dotfile or `.`/`..` segment in domain), `a*.*`, and `a*b*c`
+     (formally proving Python 3.12's suffix-invariant `(?>.*?<fixed>)` atomic
+     groups preserve exact regular language equivalence on single segments).
+3. **Formally proven unambiguous (`EDA = false, IDA = false`) controls (`5` proofs):**
+   - `/^(a?)+b$/` — ECMAScript `RepeatMatcher` terminates zero-length
+     iterations, matching simple-`ε`-path contraction (`linear-or-fast` in V8).
+   - `/^(?:a|ab)*$/` — disambiguated alternation (`b` forces unique factorization).
+   - `minimatch` `a*` (`/^a[^/]*?$/`), `minimatch` `a*b` (`/^a[^/]*?b$/`), and
+     `picomatch` `a*` (`/^a[^/]*?$/`) — formally free of both exponential (EDA)
+     and polynomial (IDA) ambiguity.
+4. **Polynomial IDA without V8 blowup at `k <= 16` (`2` controls):**
+   `/^a*a*b$/` and `minimatch` `a*b*c*d` exhibit formal IDA (`hasEda = false,
+   hasIda = true`) while executing `linear-or-fast` in bounded `k = 4..16` V8 probes.
+
+## Scope limits
+
+All equivalence proofs hold strictly within the declared alphabet (`printable-ascii`
+or surrogate-free `full-bmp`), Domain DFA (`D_posix_norm` or `single-segment-posix`),
+and pinned runtime versions. Unambiguous classifications apply strictly to the
+pure-regular fragment without lookaheads or inner/looped anchors.
+
+
+---
+
+# Phase 5 open hunt — Archive path containment & canonical baseline null result log
+
+**Date:** 2026-12-08
+**Targets:** `tar@8.1.5`, `tar-stream@3.3.0`, `yauzl@3.4.0`, `adm-zip@0.6.1`,
+and `fflate@0.8.4` compared against the pure POSIX strict archive oracle
+(`lib/archive-containment-oracle.ts`), `Python 3.12.16` (`tarfile` PEP 706
+`filter='data'` + `zipfile`), and `go1.24.3` (`archive/tar` + `archive/zip` +
+`os.Root`)
+**Harness:** `harnesses/archive-path-differential.ts` (`seed = 7070`, `78`
+curated cases across 12 boundary categories + `160` seeded multi-entry
+archives = `238` total archives / `585` library evaluations / `1,190` isolated
+sandbox runs)
+
+## Canonical fragments checked
+
+1. **Curated strict canonical TAR & ZIP baseline (`10` archives):**
+   Single flat files, nested multi-level directories/files, empty directories and
+   0-byte files, safe intra-directory relative symlinks (`dir/link -> target.txt`),
+   UTF-8 paths via PAX `x` and ZIP `gpFlag 0x0800`, safe GNU LongName `>100`
+   bytes, and stored + deflated ZIP members.
+2. **Seeded-fuzzer strict canonical multi-entry baseline (`70` archives):**
+   Randomly generated 4–5 entry TAR and ZIP trees with nested relative
+   directories, multiple stored/deflated files, and disjoint relative paths.
+3. **Three-way cross-runtime oracle parity (`91` canonical core archives):**
+   Pure POSIX oracle vs `Python 3.12.16` (`tarfile` PEP 706 `filter='data'` and
+   `zipfile` `extractall` + `open`) vs `go1.24.3` (`archive/tar` + `archive/zip`
+   + `os.Root`, executed strictly offline with `GOPROXY=off`, `GOSUMDB=off`,
+   `GOTOOLCHAIN=local`, `GOWORK=off`, `GODEBUG=tarinsecurepath=0,zipinsecurepath=0`).
+4. **Sandbox containment invariant (`1,190` total isolated runs):**
+   Every archive extraction across all 5 npm targets, Python, and Go executed
+   inside per-case `outer/dest` directories under `os.tmpdir()` alongside an
+   `outer/canary` sentinel file verified intact after extraction.
+
+## Results — 0 disagreements across canonical baseline, 3-way parity, & sandbox safety
+
+- **Curated canonical core (all applicable npm libraries):** `10 / 10` unanimous agreement (`0` disagreements)
+- **Seeded-fuzzer canonical core (all applicable npm libraries):** `70 / 70` unanimous agreement (`0` disagreements)
+- **Combined canonical core baseline:** `80 / 80` unanimous agreement (`0` disagreements)
+- **Three-way canonical oracle parity (Pure POSIX vs Python `3.12.16` vs Go `1.24.3`):**
+  - Python canonical mismatches: `0 / 91`
+  - Go canonical mismatches: `0 / 91`
+- **Sandbox escape / outer-canary violations:** `0 / 1,190` (`allCanariesIntact = true`)
+
+## Status
+
+All five npm archive libraries agreed `100%` (`80/80`) on strictly canonical
+multi-entry TAR and ZIP archives, all three independent reference oracles
+achieved `0/91` canonical mismatches, and zero sandbox escapes occurred across all
+`1,190` isolated runs (including adversarial `../`, `/`, `\`, `C:\`, symlink
+chains, and PAX/GNU overrides). Every drift recorded in `FINDINGS-LOG.md` and
+`docs/ARCHIVE-PATH-CONTRACT.md` arises strictly outside this canonical baseline
+(USTAR `prefix` + PAX `path` contamination, NUL bytes / `.` in `validateFileName`,
+multi-entry async NUL `fs.stat` crashes, colon directory names, directory-with-size
+deadlocks, PAX `g` leaks, and canonical path collisions). Retained explicitly as
+a verified null baseline.
