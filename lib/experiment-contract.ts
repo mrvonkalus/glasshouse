@@ -349,3 +349,55 @@ export function parseExperimentReport(value: unknown): ExperimentReport {
   validateReplay(value.replay, 'report replay')
   return value as unknown as ExperimentReport
 }
+
+/** Validate each worker message before the local service publishes it. */
+export function parseRunEvent(value: unknown): RunEvent {
+  if (!isObject(value) || value.schemaVersion !== EXPERIMENT_SCHEMA_VERSION ||
+      !isNonemptyString(value.runId) || !isCount(value.sequence) ||
+      !isNonemptyString(value.type)) {
+    fail('run event has invalid version, runId, sequence or type')
+  }
+  switch (value.type) {
+    case 'run-started': {
+      const manifest = parseExperimentManifest(value.manifest)
+      if (value.runId !== runIdForManifest(manifest)) fail('run-started ID does not match manifest')
+      break
+    }
+    case 'progress':
+      if (!isCount(value.checked) ||
+          (value.total !== undefined && (!isCount(value.total) || value.checked > value.total))) {
+        fail('progress counts are invalid')
+      }
+      break
+    case 'witness-found':
+      if (!isObject(value.witness) || !isNonemptyString(value.witness.id) ||
+          !isNonemptyString(value.witness.title) ||
+          !isNonemptyString(value.witness.classificationId) ||
+          !isNonemptyString(value.witness.reasonCode) ||
+          !isObject(value.witness.input) || !isJsonValue(value.witness.input) ||
+          !Array.isArray(value.witness.decisions) || value.witness.decisions.length < 2 ||
+          !value.witness.decisions.every(decision => isObject(decision) &&
+            isNonemptyString(decision.actorId) && isNonemptyString(decision.label) &&
+            isNonemptyString(decision.status) && isJsonValue(decision.value) &&
+            (decision.detail === undefined || typeof decision.detail === 'string'))) {
+        fail('witness-found payload is invalid')
+      }
+      if (value.witness.compiler !== undefined) validateEvidence(value.witness.compiler, 'witness compiler')
+      if (value.witness.oracle !== undefined) validateEvidence(value.witness.oracle, 'witness oracle')
+      if (value.witness.provenance !== undefined) validateEvidence(value.witness.provenance, 'witness provenance')
+      if (value.witness.replay !== undefined) validateReplay(value.witness.replay, 'witness replay')
+      break
+    case 'run-completed': {
+      const report = parseExperimentReport(value.report)
+      if (report.runId !== value.runId) fail('run-completed ID does not match report')
+      break
+    }
+    case 'run-failed':
+      if (!isObject(value.error) || !isNonemptyString(value.error.code) ||
+          !isNonemptyString(value.error.message) || value.error.message.length > 1000) fail('run-failed error is invalid')
+      break
+    default:
+      fail(`unknown run event type ${value.type}`)
+  }
+  return value as unknown as RunEvent
+}

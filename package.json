@@ -25,7 +25,8 @@
     "test:middleware": "npm test --silent",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "verify": "node verify.js && npm test --silent",
-    "workbench:report": "npm run build --silent && node .build/workbench/cli.js"
+    "workbench:report": "npm run build --silent && node .build/workbench/cli.js",
+    "workbench:serve": "npm run build --silent && node .build/workbench/server.js"
   },
   "keywords": [
     "differential-testing",
