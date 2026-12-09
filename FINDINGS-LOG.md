@@ -263,3 +263,71 @@ analysis with `dfaComplement` `(u, v, w)` failing-suffix synthesis and bounded
 **Nothing submitted upstream. Nothing posted. No PR opened on external repositories.**
 
 
+---
+
+# Bug hunt session log — 2026-12-08 (Hunt C: Archive path containment & header precedence differential)
+
+Method: 3-tier differential architecture comparing `tar@8.1.5`,
+`tar-stream@3.3.0`, `yauzl@3.4.0`, `adm-zip@0.6.1`, and `fflate@0.8.4` against a
+pure POSIX strict specification & containment oracle
+(`lib/archive-containment-oracle.ts`), batched `Python 3.12.16` (`tarfile` PEP
+706 `filter='data'`/`filter='tar'` + `zipfile`), and offline-isolated `go1.24.3`
+(`archive/tar` + `archive/zip` + `os.Root`, `GOPROXY=off`, `GOWORK=off`,
+`GOTOOLCHAIN=local`) across `78` curated boundary cases (12 categories) and
+`160` deterministic multi-entry archives (`seed = 7070`, `238` total archives:
+`129` TAR, `109` ZIP; `585` library evaluations; `1,190` isolated sandbox runs,
+`0` outer-canary/escape violations, `0` unclassified). Full adjudication contract
+in `docs/ARCHIVE-PATH-CONTRACT.md`.
+
+## Scoreboard (Session 5)
+
+| # | Target | Finding | Real? | Novel? |
+|---|---|---|---|---|
+| 26 | All 5 npm libraries + 3 oracles (POSIX, Python `3.12.16`, Go `1.24.3`) | Canonical TAR & ZIP core baseline: `80/80` unanimous 5-library agreement (`10/10` curated + `70/70` fuzzed); `91/91` 3-way canonical oracle parity (`0` Python/Go mismatches); `0` sandbox escapes across `1,190` runs | — | — (verified null baseline; see `NULL-RESULTS.md`) |
+| 27 | `tar@8.1.5` (`isaacs/node-tar` `main` `src/header.ts:107,172,177` + `src/read-entry.ts:111`) | `Header.decode()` unconditionally prepends USTAR `prefix + '/'` onto `exForFields.path` even when a PAX `x` header already set `path`, before `EntryData` overwrites `this.path = ex.path` (`7` evals): causes `entry.header.path !== entry.path` (`../outside/safe.txt` vs `safe.txt`), false `TAR_BAD_ARCHIVE: entry with a body and a directory name` aborts (`pax.path=""` + `ustarPrefix="dir"` + body), and phantom `entry.path=""` (`header.path="dir/"`) entries when `size=0` | **Yes** | **Candidate (unfiled)** — reproduces on `tar@8.1.5` and `main`; zero matching issues/PRs as of `2026-12-08` |
+| 28 | `adm-zip@0.6.1` (`cthackers/adm-zip` `master` `util/utils.js:106-112,186-189`) | `assertPathSafe()` catches and swallows `lstatSync` `ERR_INVALID_ARG_VALUE` on embedded NUL bytes (`\0`), and `writeFileToAsync()` calls `fs.stat()` unguarded inside `fs.exists()`'s async callback; on multi-entry ZIPs (`pad.txt` + `file\0..`, shrunk `2 -> 2` minimal entries) completing via `FSReqCallback.oncomplete`, `extractAllToAsync()` crashes Node.js with an uncaught exception bypassing both callback and synchronous `try/catch` (`2` evals) | **Yes** | **Candidate (unfiled)** — reproduces on `adm-zip@0.6.1` and `master`; distinct from `GHSA-9p9m-r9h5-wh84` (`#592`), which covers only `BAD_CRC`/`UNKNOWN_METHOD` in `zipEntry.js` |
+| 29 | `yauzl@3.4.0` (`thejoshwolfe/yauzl` `master` `index.js:871-883`) | `validateFileName()` fails to reject embedded NUL bytes (`"a\0b"`, `"safe.txt\0../escape"`, `4` evals) and root-replacing `"."` (`5` evals) even under `{ strictFileNames: true }`, contradicting `README.md` (*"Catch unsafe file names"*) | **Yes** | **Candidate (unfiled)** — reproduces on `3.4.0` and `master`; zero matching issues/PRs (`#68` tracks only empty `""` per PKZIP §4.4.10) |
+| 30 | `tar-stream@3.3.0` (`mafintosh/tar-stream`) | Legacy `\0` trailing-slash dir emitted as `type: 'file'` (`headers.js:103,132`, `6` evals); `directory` with `size > 0` hangs entry stream forever (`extract.js:181`, `4` evals); PAX global `g` `path`/`linkpath` leaks selectively into entries carrying `x` (`extract.js:221-228`, `5` evals); malformed PAX records accepted (`headers.js:31-48`, `2` evals) | **Yes** | **No** — open upstream PRs `PR #199`/`PR #197`, `PR #209`/`PR #205`, `PR #188`, `PR #212` |
+| 31 | `adm-zip@0.6.1` (`cthackers/adm-zip`) | Canonical path collisions (`./x`+`x`, `a/../x`+`x`, `a/`+`a`, `a/b`+`a`) and silent `writeFileTo() === false` drops (`15` evals); `makeDir()` skipping any segment ending in `:` causing `ENOENT` on valid POSIX `foo:/bar.txt` (`5` evals) | **Yes** | **No** — open `cthackers/adm-zip#587` + open `PR #588`/`PR #591` (`CVE-2026-116137`); open `cthackers/adm-zip#409` |
+| 32 | `yauzl@3.4.0` (`thejoshwolfe/yauzl`) | Unix symlink `externalFileAttributes` (`0o120777 << 16`) accepted without filtering/flagging (`6` evals) | **Yes** | **No** — open `thejoshwolfe/yauzl#94` |
+
+## Own errors / scouting corrections caught and discarded (Session 5)
+
+- **Self-caught `sawNullBlock` reset bug in `evaluateTarStrict`.** Initial
+  version of `lib/archive-containment-oracle.ts` broke out of the TAR block
+  loop on the second consecutive zero block without resetting `sawNullBlock = false`,
+  causing every valid 2-zero-block TAR archive to be flagged `single-null-block-eof`.
+  Caught immediately during the first live probe and fixed before writing any
+  report assertions.
+- **Self-caught bash double-escaping (`\\x00` vs `\0`) and `T_DOT_ONLY` false-novel
+  check.** Initial `node -e` shell probe escaped `\x00` into literal ASCII
+  `\x00` rather than byte `0x00`; corrected to `\u0000`. Likewise, `tar@8.1.5`
+  silently skipping non-directory `'.'` (`T_DOT_ONLY`) initially looked anomalous
+  until source inspection of `src/unpack.ts:318` showed it is an intentional,
+  commented cwd-preservation guard (`tar-skips-non-dir-root-dot-entry`,
+  `documented-dialect`).
+- **Discarded `tar-stream` novelty hypotheses via PR tracker verification.**
+  Source inspection of `tar-stream@3.3.0` initially surfaced four genuine bugs
+  (dead `typeflag = 5` mutation, `directory` nonzero-size deadlock, selective `g`
+  global PAX inheritance, and unvalidated PAX records). Checking `gh pr list --state all`
+  revealed open `mafintosh/tar-stream` `PR #199`/`PR #197`, `PR #209`/`PR #205`,
+  `PR #188`, and `PR #212`; all four were immediately classified `known-upstream`.
+- **Discarded `adm-zip` colon `makeDir` novelty via issue verification.**
+  Observing `foo:/bar.txt` fail with `ENOENT` in `adm-zip@0.6.1` was checked
+  against `cthackers/adm-zip` trackers and found to be tracked in open `#409`.
+- **Corrected isolated `adm-zip` async probe false positives.** The first
+  version of the subprocess async probe in `lib/archive-adapters.ts` lacked a
+  `try/catch` around `zip.extractAllToAsync()`, causing synchronous throws on
+  1-entry duplicate ZIPs (`ADM-ZIP: Duplicate entry name`) and 1-entry NUL ZIPs
+  to appear as uncaught async crashes. Wrapping the initial call in `try/catch`
+  eliminated the 6 false `unclassified` cases and enabled `lib/archive-shrink.ts`
+  to prove that `adm-zip-async-nul-uncaught-stat-crash` is inherently 2-entry
+  (`2 -> 2`, `1-minimal = true`, `idempotent = true`).
+- **Corrected ZIP CRC-32 oracle check & implicit ancestor directory conflicts.**
+  Initial `evaluateZipStrict()` omitted CRC-32 validation (causing `badcrc.txt`
+  to appear canonical against Python and Go) and tracked only explicit directory
+  entries (`a/`), missing `a/b.txt` + `a` (`file-dir-conflict`). Both checks
+  were added directly to `lib/archive-containment-oracle.ts`, bringing
+  3-way canonical oracle parity mismatches to `0/91`.
+
+**Nothing submitted upstream. Nothing posted. No PR opened on external repositories.**

@@ -252,3 +252,60 @@ and pinned runtime versions. Unambiguous classifications apply strictly to the
 pure-regular fragment without lookaheads or inner/looped anchors.
 
 
+---
+
+# Phase 5 open hunt — Archive path containment & canonical baseline null result log
+
+**Date:** 2026-12-08
+**Targets:** `tar@8.1.5`, `tar-stream@3.3.0`, `yauzl@3.4.0`, `adm-zip@0.6.1`,
+and `fflate@0.8.4` compared against the pure POSIX strict archive oracle
+(`lib/archive-containment-oracle.ts`), `Python 3.12.16` (`tarfile` PEP 706
+`filter='data'` + `zipfile`), and `go1.24.3` (`archive/tar` + `archive/zip` +
+`os.Root`)
+**Harness:** `harnesses/archive-path-differential.ts` (`seed = 7070`, `78`
+curated cases across 12 boundary categories + `160` seeded multi-entry
+archives = `238` total archives / `585` library evaluations / `1,190` isolated
+sandbox runs)
+
+## Canonical fragments checked
+
+1. **Curated strict canonical TAR & ZIP baseline (`10` archives):**
+   Single flat files, nested multi-level directories/files, empty directories and
+   0-byte files, safe intra-directory relative symlinks (`dir/link -> target.txt`),
+   UTF-8 paths via PAX `x` and ZIP `gpFlag 0x0800`, safe GNU LongName `>100`
+   bytes, and stored + deflated ZIP members.
+2. **Seeded-fuzzer strict canonical multi-entry baseline (`70` archives):**
+   Randomly generated 4–5 entry TAR and ZIP trees with nested relative
+   directories, multiple stored/deflated files, and disjoint relative paths.
+3. **Three-way cross-runtime oracle parity (`91` canonical core archives):**
+   Pure POSIX oracle vs `Python 3.12.16` (`tarfile` PEP 706 `filter='data'` and
+   `zipfile` `extractall` + `open`) vs `go1.24.3` (`archive/tar` + `archive/zip`
+   + `os.Root`, executed strictly offline with `GOPROXY=off`, `GOSUMDB=off`,
+   `GOTOOLCHAIN=local`, `GOWORK=off`, `GODEBUG=tarinsecurepath=0,zipinsecurepath=0`).
+4. **Sandbox containment invariant (`1,190` total isolated runs):**
+   Every archive extraction across all 5 npm targets, Python, and Go executed
+   inside per-case `outer/dest` directories under `os.tmpdir()` alongside an
+   `outer/canary` sentinel file verified intact after extraction.
+
+## Results — 0 disagreements across canonical baseline, 3-way parity, & sandbox safety
+
+- **Curated canonical core (all applicable npm libraries):** `10 / 10` unanimous agreement (`0` disagreements)
+- **Seeded-fuzzer canonical core (all applicable npm libraries):** `70 / 70` unanimous agreement (`0` disagreements)
+- **Combined canonical core baseline:** `80 / 80` unanimous agreement (`0` disagreements)
+- **Three-way canonical oracle parity (Pure POSIX vs Python `3.12.16` vs Go `1.24.3`):**
+  - Python canonical mismatches: `0 / 91`
+  - Go canonical mismatches: `0 / 91`
+- **Sandbox escape / outer-canary violations:** `0 / 1,190` (`allCanariesIntact = true`)
+
+## Status
+
+All five npm archive libraries agreed `100%` (`80/80`) on strictly canonical
+multi-entry TAR and ZIP archives, all three independent reference oracles
+achieved `0/91` canonical mismatches, and zero sandbox escapes occurred across all
+`1,190` isolated runs (including adversarial `../`, `/`, `\`, `C:\`, symlink
+chains, and PAX/GNU overrides). Every drift recorded in `FINDINGS-LOG.md` and
+`docs/ARCHIVE-PATH-CONTRACT.md` arises strictly outside this canonical baseline
+(USTAR `prefix` + PAX `path` contamination, NUL bytes / `.` in `validateFileName`,
+multi-entry async NUL `fs.stat` crashes, colon directory names, directory-with-size
+deadlocks, PAX `g` leaks, and canonical path collisions). Retained explicitly as
+a verified null baseline.
