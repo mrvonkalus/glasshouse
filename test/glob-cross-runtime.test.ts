@@ -427,7 +427,14 @@ test('keeps generated fs.globSync probes inside a private enclosing directory aw
     assert.equal(probed.fsGlobSoundness.uniquePatterns, 1810)
     assert.equal(probed.fsGlobSoundness.regularFileTrailingGlobstar.count, 13)
     assert.equal(probed.fsGlobSoundness.regularFileTrailingGlobstar.shrunkAllToCanonical, true)
-    assert.equal(probed.fsGlobSoundness.trailingSlashViolations.nonDirSymlinks, 18)
+    // The exact trailing-slash symlink count differs between Node 22 and 24.
+    // This test checks that sibling tmpdir contents cannot change the result.
+    assert.equal(
+      probed.fsGlobSoundness.trailingSlashViolations.nonDirSymlinks,
+      report.fsGlobSoundness.status === 'available'
+        ? report.fsGlobSoundness.trailingSlashViolations.nonDirSymlinks
+        : 0
+    )
   } finally {
     fs.globSync = originalGlobSync
     for (const key of envKeys) {

@@ -1,0 +1,19 @@
+{
+  "adapter": "fixture-zero-drift",
+  "casesChecked": 1,
+  "evaluations": 1,
+  "witnessSamples": 0,
+  "classifications": [
+    {
+      "id": "agreement",
+      "label": "Agreement",
+      "count": 1
+    },
+    {
+      "id": "drift",
+      "label": "Drift",
+      "count": 0
+    }
+  ],
+  "witnessClassifications": []
+}

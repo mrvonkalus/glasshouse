@@ -1,0 +1,187 @@
+{
+  "adapter": "cidr-ip-differential",
+  "casesChecked": 221,
+  "evaluations": 1105,
+  "witnessSamples": 38,
+  "classifications": [
+    {
+      "id": "agreement",
+      "label": "Agreement",
+      "count": 728
+    },
+    {
+      "id": "documented-dialect",
+      "label": "Documented dialect",
+      "count": 166
+    },
+    {
+      "id": "known-upstream",
+      "label": "Known upstream",
+      "count": 94
+    },
+    {
+      "id": "candidate-novel-correctness-drift",
+      "label": "Candidate novel correctness drift",
+      "count": 117
+    },
+    {
+      "id": "unclassified",
+      "label": "Unclassified",
+      "count": 0
+    }
+  ],
+  "witnessClassifications": [
+    {
+      "id": "cidr-canonical-baseline",
+      "classificationId": "agreement"
+    },
+    {
+      "id": "cidr-rule-1",
+      "classificationId": "candidate-novel-correctness-drift"
+    },
+    {
+      "id": "cidr-rule-2",
+      "classificationId": "candidate-novel-correctness-drift"
+    },
+    {
+      "id": "cidr-rule-3",
+      "classificationId": "candidate-novel-correctness-drift"
+    },
+    {
+      "id": "cidr-rule-4",
+      "classificationId": "candidate-novel-correctness-drift"
+    },
+    {
+      "id": "cidr-rule-5",
+      "classificationId": "candidate-novel-correctness-drift"
+    },
+    {
+      "id": "cidr-rule-6",
+      "classificationId": "candidate-novel-correctness-drift"
+    },
+    {
+      "id": "cidr-rule-7",
+      "classificationId": "candidate-novel-correctness-drift"
+    },
+    {
+      "id": "cidr-rule-8",
+      "classificationId": "candidate-novel-correctness-drift"
+    },
+    {
+      "id": "cidr-rule-9",
+      "classificationId": "candidate-novel-correctness-drift"
+    },
+    {
+      "id": "cidr-rule-10",
+      "classificationId": "candidate-novel-correctness-drift"
+    },
+    {
+      "id": "cidr-rule-11",
+      "classificationId": "candidate-novel-correctness-drift"
+    },
+    {
+      "id": "cidr-rule-12",
+      "classificationId": "candidate-novel-correctness-drift"
+    },
+    {
+      "id": "cidr-rule-13",
+      "classificationId": "candidate-novel-correctness-drift"
+    },
+    {
+      "id": "cidr-rule-14",
+      "classificationId": "known-upstream"
+    },
+    {
+      "id": "cidr-rule-15",
+      "classificationId": "known-upstream"
+    },
+    {
+      "id": "cidr-rule-16",
+      "classificationId": "known-upstream"
+    },
+    {
+      "id": "cidr-rule-17",
+      "classificationId": "known-upstream"
+    },
+    {
+      "id": "cidr-rule-18",
+      "classificationId": "known-upstream"
+    },
+    {
+      "id": "cidr-rule-19",
+      "classificationId": "known-upstream"
+    },
+    {
+      "id": "cidr-rule-20",
+      "classificationId": "known-upstream"
+    },
+    {
+      "id": "cidr-rule-21",
+      "classificationId": "known-upstream"
+    },
+    {
+      "id": "cidr-rule-22",
+      "classificationId": "known-upstream"
+    },
+    {
+      "id": "cidr-rule-23",
+      "classificationId": "known-upstream"
+    },
+    {
+      "id": "cidr-rule-24",
+      "classificationId": "known-upstream"
+    },
+    {
+      "id": "cidr-rule-25",
+      "classificationId": "known-upstream"
+    },
+    {
+      "id": "cidr-rule-26",
+      "classificationId": "documented-dialect"
+    },
+    {
+      "id": "cidr-rule-27",
+      "classificationId": "documented-dialect"
+    },
+    {
+      "id": "cidr-rule-28",
+      "classificationId": "documented-dialect"
+    },
+    {
+      "id": "cidr-rule-29",
+      "classificationId": "documented-dialect"
+    },
+    {
+      "id": "cidr-rule-30",
+      "classificationId": "documented-dialect"
+    },
+    {
+      "id": "cidr-rule-31",
+      "classificationId": "documented-dialect"
+    },
+    {
+      "id": "cidr-rule-32",
+      "classificationId": "documented-dialect"
+    },
+    {
+      "id": "cidr-rule-33",
+      "classificationId": "documented-dialect"
+    },
+    {
+      "id": "cidr-rule-34",
+      "classificationId": "documented-dialect"
+    },
+    {
+      "id": "cidr-rule-35",
+      "classificationId": "documented-dialect"
+    },
+    {
+      "id": "cidr-rule-36",
+      "classificationId": "documented-dialect"
+    },
+    {
+      "id": "cidr-rule-37",
+      "classificationId": "documented-dialect"
+    }
+  ]
+}
