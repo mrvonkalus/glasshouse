@@ -54,11 +54,47 @@ npm run workbench:report -- --report glob-report.json --format html --output glo
 
 Open `glob-workbench.html` locally to switch between the Guided five-question
 walkthrough and the Advanced witness, compiler, oracle, and null-result explorer.
-The viewer only reads saved evidence; it cannot start experiments. Counts and
+The saved viewer only reads evidence; it cannot start experiments. Counts and
 classifications are tied to the report's declared evaluation basis, and
 unavailable cross-runtime oracles remain explicit in the evidence. The
 [local application architecture](./docs/LOCAL-APP-ARCHITECTURE.md) describes the
-contract and later local-runner stage.
+contract and execution boundary.
+
+## Live local Workbench (Stage B)
+
+```bash
+npm ci
+npm run workbench:serve
+```
+
+Open the printed `http://127.0.0.1:<ephemeral-port>/` address. The live shell
+offers fixed glob and CIDR presets, a validated event stream, cancellation,
+links to the same read-only Guided/Advanced report viewer, and one-click
+evidence-bundle download. The bounded CIDR preset uses its 221 curated cases
+and records Python/Go oracles as skipped; the original full CIDR CLI remains
+available separately. Both current harnesses compute in a batch, so progress
+and witness events appear after that computation finishes.
+
+The service binds only to `127.0.0.1` and keeps at most three recent runs in
+memory. It accepts one active run at a time and runs built-in adapters in a
+bounded child process. There is no CDN, account, telemetry, manifest editor,
+custom adapter loading, or server-side artifact write. The launch token is
+embedded in the local shell and required with the exact local Origin and Host
+for state-changing requests. Refreshing the same tab reattaches to its most
+recent run while that run remains in the service's in-memory history.
+
+The downloaded `glasshouse-run-<id>.tar.gz` contains `run/manifest.json`,
+`report.json`, `report.md`, `replay.txt`, `witnesses.ndjson`, and a generated
+`node:test` regression test. Extract it at the root of a Glasshouse checkout,
+run `npm run build`, then run:
+
+```bash
+node --test run/regression/replay.test.cjs
+```
+
+The test builds an argument array from the validated manifest and compares
+classifications and witness decisions with the saved report. It never executes
+the text in `replay.txt`.
 
 ## Evidence status
 

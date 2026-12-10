@@ -15,6 +15,11 @@ and a five-bucket adjudication. The same CLI report, Markdown renderer, and two
 browser views must consume each adapter's normalized report. A browser cannot
 start or modify a run in Stage A.
 
+Stage B adds a loopback execution service for fixed built-in presets. A child
+process runs each adapter, while the service validates its events and report
+before streaming them to a small live shell. Completed reports reopen in the
+same Stage A read-only viewer and export as an in-memory evidence bundle.
+
 This document is reconciled against the six Stage 4 harnesses now on `main`.
 They remain the authoritative experiment implementations; Stage A wraps their
 evidence without changing their deterministic behavior.
@@ -30,12 +35,11 @@ evidence without changing their deterministic behavior.
    every explanation.
 4. **Claims have boundaries.** The interface distinguishes observed
    disagreement, potential architectural impact, and demonstrated exploitability.
-5. **Local by default.** Stage A's static Workbench is self-contained with no
-   CDN, telemetry, account, or cloud service. A later execution service binds
-   to loopback.
-6. **Explicit trust boundary.** Stage A loads saved report data; a later service
-   must isolate untrusted comparator code from network, credentials, and
-   unrestricted filesystem access.
+5. **Local by default.** The static viewer and live shell are self-contained
+   with no CDN, telemetry, account, or cloud service. Stage B binds to loopback.
+6. **Explicit trust boundary.** Saved reports and worker events are validated;
+   Stage B runs only built-in adapters in a child with a sanitized environment
+   and resource limits. Custom comparator isolation is a later stage.
 
 ## User modes
 
@@ -126,18 +130,31 @@ original harness CLIs remain available.
 
 ### Local application service (Stage B)
 
-The future service coordinates runs and serves static interface assets. It should:
+The service coordinates runs and serves the self-contained live shell. It:
 
-- bind only to an explicit loopback address;
-- choose an available ephemeral port unless the user supplies one;
-- use an unguessable per-launch token for state-changing requests;
-- validate manifests and adapter output at the process boundary;
-- enforce run timeouts, cancellation, output limits, and concurrency limits;
-- write artifacts only to a user-selected workspace; and
-- avoid opening arbitrary URLs, shells, or files from report content.
+- binds to `127.0.0.1` on an ephemeral port;
+- requires an exact listener `Host`, exact local `Origin`, and a random
+  per-launch header token for mutations;
+- accepts only the built-in glob default and curated CIDR presets;
+- runs one adapter at a time in a child Node process with a sanitized
+  environment, 256 MiB V8 heap limit, 60-second wall limit, and capped
+  request, event, report, witness, and bundle sizes;
+- validates the manifest, every worker event, sequence, run identity, final
+  report, progress total, and streamed witness projection at the IPC boundary;
+- terminates the child process group on cancellation or timeout and releases
+  the single-run slot; and
+- keeps at most three recent runs in memory with no server-side artifact write.
 
-The service does not reinterpret results. It transports typed core events and
-stores artifacts produced from the same final report model as the CLI.
+The service does not reinterpret results or execute report replay text. It
+transports typed events and exports artifacts from the same final report model
+as the CLI. The built-in harnesses are batched: `run-started` is followed by
+final progress and witness events only after computation completes. The live
+shell states this explicitly. SSE honors `Last-Event-ID` for reconnection, and
+the same browser tab restores its last execution ID from session storage after
+a refresh. A token-protected status read confirms completed, failed, or evicted
+runs if the stream disconnects. The CIDR live preset skips optional Python and
+Go oracles, records them as unavailable, and runs the 221 curated cases; the
+full CLI harness remains available.
 
 ### Browser interface
 
@@ -172,8 +189,8 @@ oracles and unclassified samples are visible, never folded into agreement.
 
 `RunEvent` records the lifecycle with a schema version and run identity. In
 Stage A it can be produced by the adapters and inspected in tests, while the
-Workbench loads completed reports. Stage B can transport the same events for
-live progress and cancellation. A report's classification is an observation
+Workbench loads completed reports. Stage B transports the same events over SSE
+for run status and cancellation. A report's classification is an observation
 within its declared domain and corpus, not an exploitability claim.
 
 ## Adapter contract
@@ -220,7 +237,7 @@ contracts remain authoritative: [cross-runtime glob](./CROSS-RUNTIME-GLOB-CONTRA
 
 ## Artifact model
 
-Stage B will export a completed run as an evidence bundle containing:
+Stage B exports a completed run as a `.tar.gz` evidence bundle containing:
 
 ```text
 run/
@@ -230,9 +247,16 @@ run/
   replay.txt
   witnesses.ndjson
   regression/
+    README.md
+    replay.test.cjs
 ```
 
-`report.json` is the source for Markdown and both interface modes. Counts and
+Extract the archive at a Glasshouse checkout root, build the project, and run
+`node --test run/regression/replay.test.cjs`. The generated test uses explicit
+CLI argv derived from the manifest and compares the saved summary and witness
+decisions; it never executes `replay.txt`. The bundle is assembled in memory
+with fixed tar paths and timestamps. `report.json` is the source for Markdown
+and both interface modes. Counts and
 classifications must not be copied into separate presenters. Stage A exports
 JSON, Markdown, or a self-contained HTML view from the CLI. Large witness
 streams should use bounded NDJSON while the final report retains aggregates,
@@ -240,11 +264,11 @@ canonical samples, provenance, and content digests.
 
 ## Security and trust boundaries
 
-The read-only interface treats report files as untrusted input. It must cap
-accepted file size, validate the schema version and required fields, and render
-all report strings as inert text. It uses no CDN or remote script. A future
-execution service increases the attack surface further. Before custom adapters
-or corpus import are stable, it needs:
+The read-only interface treats report files as untrusted input. It caps
+accepted file size, validates the schema version and required fields, and renders
+all report strings as inert text. It uses no CDN or remote script. The Stage B
+service adds HTTP and worker boundaries. Custom adapters and corpus import
+remain outside this stage; they will need:
 
 - strict loopback binding and request-origin validation;
 - no ambient credential forwarding to adapter workers;
@@ -256,8 +280,10 @@ or corpus import are stable, it needs:
 - versioned schema validation on both sides of the worker boundary; and
 - provenance that identifies unavailable, skipped, or failed comparators.
 
-Stage A runs only built-in CLI adapters. Loading arbitrary local plugins is a
-later capability with a separate threat model.
+Stage B runs only built-in adapters. Its child process runs as the same local
+user; it has a sanitized environment and resource limits, but it is not a
+container or operating-system sandbox. Loading arbitrary local plugins needs a
+separate threat model.
 
 ## Delivery stages
 
@@ -279,10 +305,11 @@ both structurally different adapters, including a null-result state.
 
 ### Stage B — Local execution
 
-- run the built-in adapters from the local service;
-- stream progress and support cancellation;
-- generate one evidence bundle from the final report; and
-- verify loopback, token, validation, and resource-limit controls.
+- run the built-in adapters from the loopback service in killable child workers;
+- stream truthful events and support cancellation;
+- generate a replayable evidence bundle in memory from the final report; and
+- verify Host, Origin, token, schema, replay, timeout, body, and concurrency
+  controls with integration tests.
 
 **Stop condition:** a clean checkout can launch the application, reproduce the
 CLI result, and export a replayable bundle without network access.
@@ -300,14 +327,14 @@ reviewable regression test without manually copying a witness.
 ### Stage D — Adapter SDK and isolated workers
 
 - document and version the adapter contract;
-- run adapters in constrained workers;
+- strengthen worker isolation for custom and untrusted adapters;
 - add normalization contracts for further domains; and
 - evaluate Python, Go, or Rust workers only after transport and normalization
   semantics are tested.
 
-**Stop condition:** isolated workers can run the built-in domains through the
-same runner, event, artifact, and UI contracts without domain checks in shared
-code.
+**Stop condition:** a custom adapter can run under a separate isolation policy
+through the same runner, event, artifact, and UI contracts without domain
+checks in shared code.
 
 ## First demo slice
 
@@ -327,13 +354,13 @@ generated evidence.
 
 ## Decisions still required
 
-- retained-run storage policy and default location;
+- retained-run storage policy and default location beyond Stage B's three
+  in-memory runs;
 - whether dependency-version matrices use installed packages, isolated package
   workspaces, or containerized workers;
 - initial accessibility and operating-system support targets; and
-- worker isolation and plugin-loading policy for Stage D.
+- operating-system worker isolation and plugin-loading policy for Stage D.
 
-The Stage A browser Workbench, built-in adapters, and zero-CDN static assets are
-decided. The recommended future defaults are explicit user-selected artifact
-directories, Node 20 and 22 support, and no desktop wrapper until the complete
-workflow is useful headlessly.
+The Stage A viewer and Stage B loopback service are browser based, built-in only,
+and zero CDN. Future artifact retention can use explicit user-selected
+directories; a desktop wrapper remains optional.
