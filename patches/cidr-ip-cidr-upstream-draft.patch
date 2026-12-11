@@ -1,0 +1,83 @@
+diff --git a/index.js b/index.js
+index 2fbc00b..06610ee 100644
+--- a/index.js
++++ b/index.js
+@@ -2,13 +2,23 @@
+ 
+ import ipAddress from 'ip-address';
+ 
++function isIPv4Mapped(address) {
++  return (BigInt(address.bigInteger()) >> 32n) === 0xffffn;
++}
++
+ class IPCIDR {
+   constructor(cidr) {
+     if(typeof cidr !== 'string' || !cidr.match('/')) {
+       throw new Error('Invalid CIDR address.');
+     }
+ 
+-    const address = this.constructor.createAddress(cidr);
++    let address = this.constructor.createAddress(cidr);
++    // Preserve the historical IPv4 interpretation of dotted mapped /0..32
++    // CIDRs. Longer prefixes are IPv6 prefixes and must retain all 128 bits.
++    if (address instanceof ipAddress.Address6 &&
++        isIPv4Mapped(address) && address.v4 && address.subnetMask <= 32) {
++      address = new ipAddress.Address4(address.to4().address + '/' + address.subnetMask);
++    }
+     this.cidr = address.address;
+     this.ipAddressType = address.constructor;
+     this.address = address;
+@@ -32,6 +42,11 @@ class IPCIDR {
+         }
+       }
+ 
++      if (this.ipAddressType === ipAddress.Address4 &&
++          address instanceof ipAddress.Address6 && isIPv4Mapped(address)) {
++        address = address.to4();
++      }
++
+       return address.isInSubnet(this.address);
+     }
+     catch(err) {
+@@ -175,14 +190,9 @@ IPCIDR.createAddress = function (val) {
+     throw new Error('Invalid IP address.');
+   }
+ 
+-  val.match(/:.\./) && (val = val.split(':').pop());
+   const ipAddressType = val.match(":")? ipAddress.Address6: ipAddress.Address4;
+   let ip = new ipAddressType(val);
+ 
+-  if(ip.v4 && val.match(":") && ip.address4) {
+-    ip = ip.address4;
+-  }
+-
+   if(ip.v4) {
+     const parts = ip.addressMinusSuffix.split('.');
+ 
+diff --git a/test/test.js b/test/test.js
+index 1488e24..4fd73d1 100644
+--- a/test/test.js
++++ b/test/test.js
+@@ -102,6 +102,22 @@ describe('IPCIDR:', function () {
+         assert.isTrue(cidr.contains('::ffff:5.5.5.15'));
+       });
+ 
++      it('keeps dotted IPv6 addresses in IPv6 space', function () {
++        assert.isTrue(new IPCIDR('::ffff:0:0/96').contains('::ffff:127.0.0.1'));
++        assert.isTrue(new IPCIDR('::ffff:7f00:0/104').contains('::ffff:127.0.0.1'));
++        assert.isTrue(new IPCIDR('2001:db8::/32').contains('2001:db8::1.2.3.4'));
++        assert.isFalse(new IPCIDR('10.0.0.0/8').contains('2001:db8::10.1.2.3'));
++        assert.isTrue(new IPCIDR('10.0.0.0/8').contains('::ffff:10.1.2.3'));
++      });
++
++      it('preserves dotted IPv6 CIDR prefixes longer than 32 bits', function () {
++        const cidr = new IPCIDR('::ffff:10.0.0.0/104');
++        assert.equal(cidr.toString(), '::ffff:10.0.0.0/104');
++        assert.equal(cidr.size, 1n << 24n);
++        assert.isTrue(cidr.contains('::ffff:10.1.2.3'));
++        assert.throw(() => new IPCIDR('1:2:3:4:5:6::1.2.3.4/104'));
++      });
++
+       it('should be false', function () {
+         const cidr = new IPCIDR(validCIDR);
+         assert.isFalse(cidr.contains('5.5.5.16'));      

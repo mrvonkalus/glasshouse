@@ -105,7 +105,7 @@ preventing quadratic regex stalls in transitive `ip-address@9.0.5`
 
 ---
 
-## 2. Four-Bucket Taxonomy & Upstream Provenance (Verified 2026-12-06)
+## 2. Four-Bucket Taxonomy & Upstream Provenance (Rechecked 2026-12-08)
 
 Every evaluation across the `221` curated cases (13 boundary categories) and
 `2,000` seeded fuzzer cases (`seed = 4040`, `2,221` pairs × 5 libraries =
@@ -117,7 +117,7 @@ Every evaluation across the `221` curated cases (13 boundary categories) and
   agreement** (`0` disagreements) and **100% 3-way oracle parity**. Preserved in
   [NULL-RESULTS.md](../NULL-RESULTS.md).
 
-### Bucket 2 — `documented-dialect` (`1,616` evaluations)
+### Bucket 2 — `documented-dialect` (`1,710` evaluations)
 Intentional, documented, or cross-ecosystem specification choices:
 - **Masked non-canonical CIDR host bits (`822`):** `ipaddr.js` (`#144`),
   `netmask`, `cidr-matcher`, and `range_check` accept host-bit CIDRs
@@ -151,6 +151,11 @@ Intentional, documented, or cross-ecosystem specification choices:
   unwraps valid dotted `::ffff:a.b.c.d` when matching IPv4 CIDRs.
 - **`netmask` bare-IP / dotted-netmask constructors (`14`)** and
   **`range_check` bare-IP exact match (`1`).**
+- **`netmask` valid IPv6 zone stripping in network strings (`94`):** The
+  upstream README explicitly includes `fe80::1%eth0` and says *"Zone IDs are
+  stripped."* This covers valid zoned bare network strings and valid zoned
+  network addresses with a prefix. It is a documented dialect relative to the
+  strict oracle's no-zone-in-CIDR rule, not a candidate novel defect.
 
 ### Bucket 3 — `known-upstream` (`845` evaluations)
 Correctness defects already tracked, fixed on unreleased upstream `main`/`master`,
@@ -193,16 +198,16 @@ or closed `NOT_PLANNED` upstream:
   - `TritonDataCenter/node-ip6addr#3` (open) + `pracucci/node-cidr-matcher#16`:
     no IPv6 zone support; `.contains()` swallows parse errors as `false` (`17`).
 
-### Bucket 4 — `candidate-novel-correctness-drift` (`644` evaluations across 4 unfiled clusters)
+### Bucket 4 — `candidate-novel-correctness-drift` (`550` evaluations across 4 unfiled clusters)
 Reproduces live on BOTH the installed npm version AND upstream `main`/`master`
-with zero matching upstream issues or PRs found as of `2026-12-06` (nothing
+with zero matching upstream issues or PRs found as of `2026-12-08` (nothing
 submitted upstream):
 
-1. **`netmask@2.1.2` (`259` evaluations — `rs/node-netmask` `master` `lib/netmask6.ts` & `lib/netmask4.ts`):**
-   - `netmask-v6-unconditional-zone-strip` (`139`): `netmask6.ts:7-10` strips
-     from `%` onward unconditionally, accepting zone IDs in CIDRs (including
-     slashed `fe80::1%eth0/64` and bare `fe80::1%eth0`), empty `%` (`fe80::1%`),
-     and invalid zone characters.
+1. **`netmask@2.1.2` (`165` evaluations — `rs/node-netmask` `master` `lib/netmask6.ts` & `lib/netmask4.ts`):**
+   - `netmask-v6-unconditional-zone-strip` (`45` residual malformed-zone
+     evaluations): `netmask6.ts:7-10` strips even empty `%` (`fe80::1%`) and
+     invalid zone characters. Valid zone stripping is a documented dialect
+     counted above, so it is excluded from this candidate rule.
    - `netmask-v6-unvalidated-parseint-hextet` (`61`): `netmask6.ts:54`
      `parseInt(g, 16)` accepts `2001:db8::1g`, `0x1`, `-0`, `+1`, ` 1`, trailing
      space/`\n` (`'::1 '`, `'::1\n'`), and `2001:db8:0:0:0:0:0:1g/32`.
@@ -263,3 +268,7 @@ npm test
 npm run --silent cidr:diff
 npm run --silent cidr:diff:json
 ```
+
+Local upstream issue and patch drafts, including exact checked HEADs and
+verification limits, are in [UPSTREAM-CIDR-PATCH-PREP.md](./UPSTREAM-CIDR-PATCH-PREP.md).
+Nothing has been submitted upstream.

@@ -1,0 +1,53 @@
+diff --git a/ip6addr.js b/ip6addr.js
+index a99b572..0332d14 100644
+--- a/ip6addr.js
++++ b/ip6addr.js
+@@ -614,6 +614,9 @@ function parseString(input) {
+   var field, num;
+   for (i = 0; i < ip6Fields.length; i++) {
+     field = ip6Fields[i];
++    if (!/^[0-9a-f]{1,4}$/.test(field)) {
++      throw new ParseError(input, 'Invalid field value: ' + field);
++    }
+     num = jsprim.parseInteger(field, { base: 16, allowSign: false });
+     if (num instanceof Error || num < 0 || num > 65535) {
+       throw new ParseError(input, 'Invalid field value: ' + field);
+@@ -622,6 +625,9 @@ function parseString(input) {
+   }
+   for (i = 0; i < ip4Fields.length; i++) {
+     field = ip4Fields[i];
++    if (!/^(?:0|[1-9][0-9]{0,2})$/.test(field)) {
++      throw new ParseError(input, 'Invalid field value: ' + field);
++    }
+     num = jsprim.parseInteger(field, { base: 10, allowSign: false });
+     if (num instanceof Error || num < 0 || num > 255) {
+       throw new ParseError(input, 'Invalid field value: ' + field);
+@@ -636,6 +642,9 @@ function parseString(input) {
+   }
+ 
+   /* Expand '::' delimiter into implied 0s */
++  if (expIndex !== null && ip6Fields.length >= 8) {
++    throw new ParseError(input, ':: must replace at least one field');
++  }
+   if (ip6Fields.length < 8 && expIndex !== null) {
+     var filler = [];
+     for (i = 0; i < (8 - ip6Fields.length); i++) {
+diff --git a/test/parse.test.js b/test/parse.test.js
+index 4e40f3a..781842e 100644
+--- a/test/parse.test.js
++++ b/test/parse.test.js
+@@ -74,6 +74,14 @@ test('parse bad', function (t) {
+   t.throws(pb('1:2:3:4:5:8.9.10.11'), null, 'dotted quad (too little ipv6)');
+   t.throws(pb('10000::'), null, 'ipv6 field too large');
+   t.throws(pb('1.2.3.256'), null, 'ipv4 field too large');
++  t.throws(pb('0177.0.0.1'), null, 'leading-zero IPv4 octet');
++  t.throws(pb('08.0.0.1'), null, 'leading-zero IPv4 octet');
++  t.throws(pb('::ffff:0177.0.0.1'), null, 'leading-zero mapped IPv4 octet');
++  t.throws(pb('2001:00db8::1'), null, 'overlong IPv6 hextet');
++  t.throws(pb('00001::1'), null, 'overlong IPv6 hextet');
++  t.throws(pb('1:2:3:4:5:6:7::8'), null, 'zero-length :: expansion');
++  t.throws(pb('0:0:0:0:0:ffff::1.2.3.4'), null,
++    'zero-length :: before IPv4 tail');
+   t.throws(pb('::fffe:1.2.3.4'), null, 'invalid ipv4 mapping');
+   t.end();
+ });
