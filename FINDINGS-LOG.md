@@ -262,7 +262,6 @@ analysis with `dfaComplement` `(u, v, w)` failing-suffix synthesis and bounded
 
 **Nothing submitted upstream. Nothing posted. No PR opened on external repositories.**
 
-
 ---
 
 # Bug hunt session log — 2026-12-08 (Hunt C: Archive path containment & header precedence differential)
@@ -279,19 +278,19 @@ pure POSIX strict specification & containment oracle
 `0` outer-canary/escape violations, `0` unclassified). Full adjudication contract
 in `docs/ARCHIVE-PATH-CONTRACT.md`.
 
-## Scoreboard (Session 5)
+## Scoreboard (Session 6)
 
 | # | Target | Finding | Real? | Novel? |
 |---|---|---|---|---|
-| 26 | All 5 npm libraries + 3 oracles (POSIX, Python `3.12.16`, Go `1.24.3`) | Canonical TAR & ZIP core baseline: `80/80` unanimous 5-library agreement (`10/10` curated + `70/70` fuzzed); `91/91` 3-way canonical oracle parity (`0` Python/Go mismatches); `0` sandbox escapes across `1,190` runs | — | — (verified null baseline; see `NULL-RESULTS.md`) |
-| 27 | `tar@8.1.5` (`isaacs/node-tar` `main` `src/header.ts:107,172,177` + `src/read-entry.ts:111`) | `Header.decode()` unconditionally prepends USTAR `prefix + '/'` onto `exForFields.path` even when a PAX `x` header already set `path`, before `EntryData` overwrites `this.path = ex.path` (`7` evals): causes `entry.header.path !== entry.path` (`../outside/safe.txt` vs `safe.txt`), false `TAR_BAD_ARCHIVE: entry with a body and a directory name` aborts (`pax.path=""` + `ustarPrefix="dir"` + body), and phantom `entry.path=""` (`header.path="dir/"`) entries when `size=0` | **Yes** | **Candidate (unfiled)** — reproduces on `tar@8.1.5` and `main`; zero matching issues/PRs as of `2026-12-08` |
-| 28 | `adm-zip@0.6.1` (`cthackers/adm-zip` `master` `util/utils.js:106-112,186-189`) | `assertPathSafe()` catches and swallows `lstatSync` `ERR_INVALID_ARG_VALUE` on embedded NUL bytes (`\0`), and `writeFileToAsync()` calls `fs.stat()` unguarded inside `fs.exists()`'s async callback; on multi-entry ZIPs (`pad.txt` + `file\0..`, shrunk `2 -> 2` minimal entries) completing via `FSReqCallback.oncomplete`, `extractAllToAsync()` crashes Node.js with an uncaught exception bypassing both callback and synchronous `try/catch` (`2` evals) | **Yes** | **Candidate (unfiled)** — reproduces on `adm-zip@0.6.1` and `master`; distinct from `GHSA-9p9m-r9h5-wh84` (`#592`), which covers only `BAD_CRC`/`UNKNOWN_METHOD` in `zipEntry.js` |
-| 29 | `yauzl@3.4.0` (`thejoshwolfe/yauzl` `master` `index.js:871-883`) | `validateFileName()` fails to reject embedded NUL bytes (`"a\0b"`, `"safe.txt\0../escape"`, `4` evals) and root-replacing `"."` (`5` evals) even under `{ strictFileNames: true }`, contradicting `README.md` (*"Catch unsafe file names"*) | **Yes** | **Candidate (unfiled)** — reproduces on `3.4.0` and `master`; zero matching issues/PRs (`#68` tracks only empty `""` per PKZIP §4.4.10) |
-| 30 | `tar-stream@3.3.0` (`mafintosh/tar-stream`) | Legacy `\0` trailing-slash dir emitted as `type: 'file'` (`headers.js:103,132`, `6` evals); `directory` with `size > 0` hangs entry stream forever (`extract.js:181`, `4` evals); PAX global `g` `path`/`linkpath` leaks selectively into entries carrying `x` (`extract.js:221-228`, `5` evals); malformed PAX records accepted (`headers.js:31-48`, `2` evals) | **Yes** | **No** — open upstream PRs `PR #199`/`PR #197`, `PR #209`/`PR #205`, `PR #188`, `PR #212` |
-| 31 | `adm-zip@0.6.1` (`cthackers/adm-zip`) | Canonical path collisions (`./x`+`x`, `a/../x`+`x`, `a/`+`a`, `a/b`+`a`) and silent `writeFileTo() === false` drops (`15` evals); `makeDir()` skipping any segment ending in `:` causing `ENOENT` on valid POSIX `foo:/bar.txt` (`5` evals) | **Yes** | **No** — open `cthackers/adm-zip#587` + open `PR #588`/`PR #591` (`CVE-2026-116137`); open `cthackers/adm-zip#409` |
-| 32 | `yauzl@3.4.0` (`thejoshwolfe/yauzl`) | Unix symlink `externalFileAttributes` (`0o120777 << 16`) accepted without filtering/flagging (`6` evals) | **Yes** | **No** — open `thejoshwolfe/yauzl#94` |
+| 31 | All 5 npm libraries + 3 oracles (POSIX, Python `3.12.16`, Go `1.24.3`) | Canonical TAR & ZIP core baseline: `80/80` unanimous 5-library agreement (`10/10` curated + `70/70` fuzzed); `91/91` 3-way canonical oracle parity (`0` Python/Go mismatches); `0` sandbox escapes across `1,190` runs | — | — (verified null baseline; see `NULL-RESULTS.md`) |
+| 32 | `tar@8.1.5` (`isaacs/node-tar` `main` `src/header.ts:107,172,177` + `src/read-entry.ts:111`) | `Header.decode()` unconditionally prepends USTAR `prefix + '/'` onto `exForFields.path` even when a PAX `x` header already set `path`, before `EntryData` overwrites `this.path = ex.path` (`7` evals): causes `entry.header.path !== entry.path` (`../outside/safe.txt` vs `safe.txt`), false `TAR_BAD_ARCHIVE: entry with a body and a directory name` aborts (`pax.path=""` + `ustarPrefix="dir"` + body), and phantom `entry.path=""` (`header.path="dir/"`) entries when `size=0` | **Yes** | **Candidate (unfiled)** — reproduces on `tar@8.1.5` and `main`; zero matching issues/PRs as of `2026-12-08` |
+| 33 | `adm-zip@0.6.1` (`cthackers/adm-zip` `master` `util/utils.js:106-112,186-189`) | `assertPathSafe()` catches and swallows `lstatSync` `ERR_INVALID_ARG_VALUE` on embedded NUL bytes (`\0`), and `writeFileToAsync()` calls `fs.stat()` unguarded inside `fs.exists()`'s async callback; on multi-entry ZIPs (`pad.txt` + `file\0..`, shrunk `2 -> 2` minimal entries) completing via `FSReqCallback.oncomplete`, `extractAllToAsync()` crashes Node.js with an uncaught exception bypassing both callback and synchronous `try/catch` (`2` evals) | **Yes** | **Candidate (unfiled)** — reproduces on `adm-zip@0.6.1` and `master`; distinct from `GHSA-9p9m-r9h5-wh84` (`#592`), which covers only `BAD_CRC`/`UNKNOWN_METHOD` in `zipEntry.js` |
+| 34 | `yauzl@3.4.0` (`thejoshwolfe/yauzl` `master` `index.js:871-883`) | `validateFileName()` fails to reject embedded NUL bytes (`"a\0b"`, `"safe.txt\0../escape"`, `4` evals) and root-replacing `"."` (`5` evals) even under `{ strictFileNames: true }`, contradicting `README.md` (*"Catch unsafe file names"*) | **Yes** | **Candidate (unfiled)** — reproduces on `3.4.0` and `master`; zero matching issues/PRs (`#68` tracks only empty `""` per PKZIP §4.4.10) |
+| 35 | `tar-stream@3.3.0` (`mafintosh/tar-stream`) | Legacy `\0` trailing-slash dir emitted as `type: 'file'` (`headers.js:103,132`, `6` evals); `directory` with `size > 0` hangs entry stream forever (`extract.js:181`, `4` evals); PAX global `g` `path`/`linkpath` leaks selectively into entries carrying `x` (`extract.js:221-228`, `5` evals); malformed PAX records accepted (`headers.js:31-48`, `2` evals) | **Yes** | **No** — open upstream PRs `PR #199`/`PR #197`, `PR #209`/`PR #205`, `PR #188`, `PR #212` |
+| 36 | `adm-zip@0.6.1` (`cthackers/adm-zip`) | Canonical path collisions (`./x`+`x`, `a/../x`+`x`, `a/`+`a`, `a/b`+`a`) and silent `writeFileTo() === false` drops (`15` evals); `makeDir()` skipping any segment ending in `:` causing `ENOENT` on valid POSIX `foo:/bar.txt` (`5` evals) | **Yes** | **No** — open `cthackers/adm-zip#587` + open `PR #588`/`PR #591` (`CVE-2026-116137`); open `cthackers/adm-zip#409` |
+| 37 | `yauzl@3.4.0` (`thejoshwolfe/yauzl`) | Unix symlink `externalFileAttributes` (`0o120777 << 16`) accepted without filtering/flagging (`6` evals) | **Yes** | **No** — open `thejoshwolfe/yauzl#94` |
 
-## Own errors / scouting corrections caught and discarded (Session 5)
+## Own errors / scouting corrections caught and discarded (Session 6)
 
 - **Self-caught `sawNullBlock` reset bug in `evaluateTarStrict`.** Initial
   version of `lib/archive-containment-oracle.ts` broke out of the TAR block
@@ -329,5 +328,33 @@ in `docs/ARCHIVE-PATH-CONTRACT.md`.
   entries (`a/`), missing `a/b.txt` + `a` (`file-dir-conflict`). Both checks
   were added directly to `lib/archive-containment-oracle.ts`, bringing
   3-way canonical oracle parity mismatches to `0/91`.
+
+**Nothing submitted upstream. Nothing posted. No PR opened on external repositories.**
+
+---
+
+# Upstream patch verification & triage corrections — 2026-12-08
+
+Audited all four Session 4 candidate-novel CIDR/IP clusters against live upstream
+`HEAD` clones (`2026-12-08`) and read-only GitHub tracker checks (confirming zero
+new matching issues, PRs, or commits since `2026-12-06`). Full maintainer drafts,
+reproducers, test counts, and exported `git diff` patches live in
+`docs/UPSTREAM-CIDR-DRAFTS.md` and `patches/`.
+
+## Upstream `HEAD` audit & before/after test results
+
+| Repo | `HEAD` SHA | Baseline | Unpatched w/ New Tests | Patched | Patch File |
+|---|---|---|---|---|---|
+| `rs/node-netmask` | `21ed15e7052069ddd9fdfa845d330e5917dd52f4` | `288 passing` | `289 passing, 10 failing` | `299 passing, 0 failing` (`tsc --noEmit` clean) | `patches/netmask-strict-parsing.patch` |
+| `keverw/range_check` | `8fd9a23bc2461f721dd2d9b93065f95407ea9f2f` | `12 pass, 0 fail` (`113 expect()`) | `12 pass, 3 fail` (`120 expect()`) | `15 pass, 0 fail` (`162 expect()`; `tsc --skipLibCheck` & `prettier --check` clean) | `patches/range-check-inrange-validation.patch` |
+| `ortexx/ip-cidr` | `703dbceff6221a490ed7737485938515a6f5e70e` | `36 passing` | `36 passing, 4 failing` | `40 passing, 0 failing` | `patches/ip-cidr-ipv6-dotted-quad.patch` |
+| `TritonDataCenter/node-ip6addr` | `b76beda6a445b31bb7e97d8a5d65024ef72300df` | `247 / 247 pass` | `247 pass, 14 fail` (`261` assertions) | `261 / 261 pass, 0 fail` | `patches/ip6addr-strict-parsing.patch` |
+
+## Honest triage downgrades & scope corrections caught on upstream `HEAD`
+
+- **Downgraded `netmask` valid zoned IPv6 stripping (`fe80::1%eth0`, `fe80::1%eth0/64`) to documented dialect.** Inspecting `rs/node-netmask/README.md:72` showed `'fe80::1%eth0' // Zone IDs are stripped.` is explicitly documented constructor behavior. `patches/netmask-strict-parsing.patch` preserves valid RFC 6874 unreserved zone stripping (`[A-Za-z0-9._~-]+`) and rejects only empty (`fe80::1%`) and malformed zone suffixes (`fe80::1%eth 0`, `fe80::1%foo%bar`).
+- **Narrowed `netmask-v6-unvalidated-parseint-hextet` (`2001:00db8::1` already rejected).** Replaying directly on `21ed15e705` confirmed `lib/netmask6.ts:51` (`g.length > 4`) already throws on `>4`-char hextets (`2001:00db8::1`, `2001:00db8::/32`); the actual defect at `lib/netmask6.ts:54` is `parseInt(g, 16)` accepting `<=4`-char non-hex/signed/whitespace tokens (`1g`, `0x1`, `-0`, `+1`, ` 1`, `1\n`), while `netmask4.ts:118-126` also mis-handled numeric `0` masks (`new Netmask('10.0.0.0', 0)` → `/32`) alongside multi-slash/empty masks.
+- **Preserved `ortexx/ip-cidr` `#16` `::FFFF:5.5.5.8/29` and IPv4-CIDR `.contains('::ffff:5.5.5.15')` test contract.** Upstream `test/test.js:37-41, 100-103` (commits `8f76c937` & `b5538c98`) explicitly assert both `new IPCIDR('::FFFF:5.5.5.8/29')` → `5.5.5.8/29` and `new IPCIDR('5.5.5.8/29').contains('::ffff:5.5.5.15') === true`. `patches/ip-cidr-ipv6-dotted-quad.patch` eliminates the destructive `val.match(/:.\./)` strip and unconditional `ip = ip.address4` replacement while preserving explicit `::ffff:a.b.c.d/0..32` CIDRs and un-zoned `::ffff:` unwrapping inside IPv4 CIDRs.
+- **Confirmed `keverw/range_check` (3/3) and `TritonDataCenter/node-ip6addr` (3/3 parsing) defects with `_arrayToHex` formatting excluded.** All three `range_check` `inRange()` bugs and all three `ip6addr` parsing bugs (`0177.0.0.1` decimal leading zeros, `>4`-digit hextets, zero-length `::` including `0:0:0:0:0:ffff::1.2.3.4`) reproduced cleanly on `HEAD`; `ip6addr.js:64-90` single-zero elision remains excluded from the parsing patch as undocumented RFC 5952 formatting behavior (`README.md:138-139`).
 
 **Nothing submitted upstream. Nothing posted. No PR opened on external repositories.**

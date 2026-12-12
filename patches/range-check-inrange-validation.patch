@@ -1,0 +1,126 @@
+diff --git a/src/index.ts b/src/index.ts
+index 2312ee0..2fe6703 100644
+--- a/src/index.ts
++++ b/src/index.ts
+@@ -48,24 +48,51 @@ export function isRange(range: string) {
+ }
+ 
+ export function inRange(addr: string, range: string | string[]) {
++  if (typeof addr !== 'string') {
++    return false;
++  }
+   if (typeof range === 'string') {
+     if (range.indexOf('/') !== -1) {
+       try {
+-        const range_data = range.split('/');
+-
+         const parse_addr = ipaddr.parse(addr);
+-        const parse_range = ipaddr.parse(range_data[0]);
++        if (
++          parse_addr.kind() === 'ipv4' &&
++          !ipaddr.IPv4.isValidFourPartDecimal(addr)
++        ) {
++          return false;
++        }
++        const parse_range = ipaddr.parseCIDR(range);
+ 
+-        //@ts-ignore:  It works.
+-        return parse_addr.match(parse_range, range_data[1]);
++        if (parse_addr.kind() === 'ipv4' && parse_range[0].kind() === 'ipv4') {
++          return (parse_addr as ipaddr.IPv4).match(
++            parse_range as [ipaddr.IPv4, number]
++          );
++        }
++        if (parse_addr.kind() === 'ipv6' && parse_range[0].kind() === 'ipv6') {
++          return (parse_addr as ipaddr.IPv6).match(
++            parse_range as [ipaddr.IPv6, number]
++          );
++        }
++        return false;
+       } catch (err) {
+         return false;
+       }
+     } else {
+-      addr = isV6(addr) ? ip6.normalize(addr) : addr; //v6 normalize addr
+-      range = isV6(range) ? ip6.normalize(range) : range; //v6 normalize range
+-
+-      return isIP(range as string) && addr === range;
++      try {
++        if (!isIP(addr) || !isIP(range)) {
++          return false;
++        }
++        const normAddr = isV6(addr)
++          ? ipaddr.parse(addr).toNormalizedString()
++          : addr;
++        const normRange = isV6(range)
++          ? ipaddr.parse(range).toNormalizedString()
++          : range;
++
++        return normAddr === normRange;
++      } catch (err) {
++        return false;
++      }
+     }
+   } else if (range && typeof range === 'object') {
+     //list
+diff --git a/test/index.test.ts b/test/index.test.ts
+index 4890b1e..f928e28 100644
+--- a/test/index.test.ts
++++ b/test/index.test.ts
+@@ -70,6 +70,56 @@ test('inRange', function () {
+   expect(inRange('lol', 1)).toBeFalsy();
+ });
+ 
++test('inRange rejects malformed CIDR masks consistently with isRange', function () {
++  const malformedCases: Array<[string, string]> = [
++    ['192.168.1.1', '10.0.0.0/'],
++    ['192.168.1.1', '10.0.0.0/-1'],
++    ['192.168.1.1', '10.0.0.0/abc'],
++    ['192.168.1.1', '10.0.0.0/8abc'],
++    ['10.0.0.1', '10.0.0.0/8/16'],
++    ['10.0.0.1', '10.0.0.0/8.5'],
++    ['10.0.0.0', '10.0.0.0/33'],
++    ['10.0.0.1', '10.0.0.0/+8'],
++    ['10.0.0.1', '10.0.0.0/ 8'],
++    ['10.0.0.1', '10.0.0.0/8 '],
++    ['2001:db9::1', '2001:db8::/'],
++    ['2001:db9::1', '2001:db8::/-1'],
++    ['2001:db9::1', '2001:db8::/abc'],
++    ['2001:db8::1', '2001:db8::/32/64'],
++    ['2001:db8::1', '2001:db8::/32abc'],
++    ['2001:db9::1', '2001:db8::/0x10'],
++  ];
++
++  for (const [ip, cidr] of malformedCases) {
++    expect(isRange(cidr)).toBeFalsy();
++    expect(inRange(ip, cidr)).toBeFalsy();
++  }
++});
++
++test('inRange rejects non-canonical inet_aton IPv4 addresses consistently with isIP', function () {
++  expect(isIP('0177.0.0.1')).toBeFalsy();
++  expect(isIP('127.1')).toBeFalsy();
++  expect(isIP('0x7f.0.0.1')).toBeFalsy();
++  expect(isIP('2130706433')).toBeFalsy();
++
++  expect(inRange('0177.0.0.1', '127.0.0.1/32')).toBeFalsy();
++  expect(inRange('0177.0.0.1', '127.0.0.0/8')).toBeFalsy();
++  expect(inRange('127.1', '127.0.0.0/8')).toBeFalsy();
++  expect(inRange('0x7f.0.0.1', '127.0.0.0/8')).toBeFalsy();
++  expect(inRange('2130706433', '127.0.0.0/8')).toBeFalsy();
++  expect(inRange('0177.0.0.1', '127.0.0.1')).toBeFalsy();
++});
++
++test('inRange handles bare mapped/compatible/zoned IPv6 without throwing', function () {
++  expect(inRange('::ffff:127.0.0.1', '::ffff:127.0.0.1')).toBeTruthy();
++  expect(inRange('::ffff:127.0.0.1', '0:0:0:0:0:ffff:7f00:1')).toBeTruthy();
++  expect(inRange('::ffff:127.0.0.1', '127.0.0.1')).toBeFalsy();
++  expect(inRange('::127.0.0.1', '::127.0.0.1')).toBeTruthy();
++  expect(inRange('fe80::1%eth0', 'fe80::1%eth0')).toBeTruthy();
++  expect(inRange('FE80::01%eth0', 'fe80::1%eth0')).toBeTruthy();
++  expect(inRange('fe80::1%eth0', 'fe80::1%eth1')).toBeFalsy();
++});
++
+ test('isPrivateIP', function () {
+   // IPv4 tests
+   expect(isPrivateIP('10.0.0.1')).toBeTruthy(); // Class A private network
